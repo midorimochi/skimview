@@ -208,13 +208,13 @@ final class StructureCompare {
         }
     }
 
-    /** Terrain, plants and trees (logs count as building blocks: many houses are made of them). */
+    /** Terrain with its ores, plants and trees (logs count as building blocks: many houses are made of them). */
     private static boolean natural(BlockState s) {
         return s.isAir() || s.liquid() || s.is(BlockTags.DIRT) || s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.SAND)
                 || s.is(BlockTags.LEAVES) || s.is(BlockTags.OVERWORLD_CARVER_REPLACEABLES) && !s.is(BlockTags.TERRACOTTA) || s.canBeReplaced()
                 || s.is(BlockTags.FLOWERS) || s.is(Blocks.SNOW) || s.is(BlockTags.ICE) || s.is(Blocks.END_STONE) || s.is(Blocks.CHORUS_PLANT)
                 || s.is(Blocks.CHORUS_FLOWER) || s.is(Blocks.SEAGRASS) || s.is(Blocks.TALL_SEAGRASS) || s.is(Blocks.KELP) || s.is(Blocks.KELP_PLANT)
-                || s.is(Blocks.VINE) || s.is(BlockTags.SAPLINGS) || s.is(Blocks.BROWN_MUSHROOM) || s.is(Blocks.RED_MUSHROOM);
+                || s.is(Blocks.VINE) || s.is(BlockTags.SAPLINGS) || s.is(net.neoforged.neoforge.common.Tags.Blocks.ORES) || s.is(Blocks.BROWN_MUSHROOM) || s.is(Blocks.RED_MUSHROOM);
     }
 
     /** How high the floors of the rigid pieces lie over the ground just outside them: 0 = level with it. */

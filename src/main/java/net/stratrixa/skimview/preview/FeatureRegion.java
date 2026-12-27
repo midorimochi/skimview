@@ -391,6 +391,10 @@ public final class FeatureRegion implements WorldGenLevel {
     public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean load) {
         int i = index(x << 4, z << 4);
         if (i < 0) {
+            if (structures && hasChunk(x, z)) {
+                // vanilla has a chunk without blocks there; processors look at the whole template, also at what lies outside
+                return new RegionChunk(new ChunkPos(x, z));
+            }
             throw new UnsupportedOperationException("chunk " + x + ", " + z + " is too far from the decorated chunk");
         }
         if (chunks[i] == null) {
@@ -399,10 +403,17 @@ public final class FeatureRegion implements WorldGenLevel {
         return chunks[i];
     }
 
+    /** Null (all air) outside the 3 x 3 chunks. */
+    @Nullable
+    private LevelChunkSection[] sectionsOf(ChunkPos pos) {
+        int i = index(pos.getMinBlockX(), pos.getMinBlockZ());
+        return i < 0 ? null : terrain[i].sections;
+    }
+
     /** A chunk of the region for code that goes through the chunk: blocks and heights only. */
     private final class RegionChunk extends ProtoChunk {
         RegionChunk(ChunkPos pos) {
-            super(pos, UpgradeData.EMPTY, terrain[index(pos.getMinBlockX(), pos.getMinBlockZ())].sections, new net.minecraft.world.ticks.ProtoChunkTicks<>(),
+            super(pos, UpgradeData.EMPTY, sectionsOf(pos), new net.minecraft.world.ticks.ProtoChunkTicks<>(),
                     new net.minecraft.world.ticks.ProtoChunkTicks<>(), level, b.biomes, null);
         }
 
