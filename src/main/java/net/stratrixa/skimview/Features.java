@@ -178,7 +178,7 @@ public final class Features {
             SkimView.LOGGER.warn("skimview: EndCityPieces could not be locked; end cities are left out of the preview terrain.");
         }
         if (!structureLock) {
-            SkimView.LOGGER.warn("skimview: another mod changed the structure code (missing: {}). Structures with code of other mods are left out of"
+            SkimView.LOGGER.warn("skimview: another mod changed the structure code (missing: {}). Structures with code of other mods and jungle temples are left out of"
                     + " the preview terrain.", missStructures);
         }
         if (modLoaded("chunkopt")) {

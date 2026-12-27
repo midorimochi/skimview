@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
@@ -45,10 +46,10 @@ import net.minecraft.world.level.levelgen.structure.pieces.PiecesContainer;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 import net.minecraft.world.level.levelgen.structure.structures.EndCityStructure;
 import net.minecraft.world.level.levelgen.structure.structures.JigsawStructure;
-import net.minecraft.world.level.levelgen.structure.structures.StrongholdStructure;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.stratrixa.skimview.Features;
 import net.stratrixa.skimview.SkimView;
+import net.stratrixa.skimview.standin.BuildPool;
 
 /**
  * The structures of one dimension for its preview terrain, as real generation would make them: the same structure sets,
@@ -96,9 +97,23 @@ public final class PreviewStructures {
     /** A start of ours. {@code shared}: its pieces do not change while they are placed, so several threads may place it. */
     record Start(Info info, StructureStart start, boolean shared, boolean modded) {}
 
-    private static final class Slot extends CompletableFuture<List<Start>> {}
+    /** The starts of one start chunk: done, being made by the thread that took it, or not taken yet. */
+    private static final class Slot extends CompletableFuture<List<Start>> {
+        @Nullable
+        private final ChunkPos pos;
+        private final List<Candidates> here;
+        private final AtomicBoolean taken = new AtomicBoolean();
+        /** Makes it on the pool (see {@link #pending}). Written under the slot's lock. */
+        @Nullable
+        private volatile BuildPool.Job job;
 
-    private static final Slot NOTHING = new Slot();
+        Slot(@Nullable ChunkPos pos, List<Candidates> here) {
+            this.pos = pos;
+            this.here = here;
+        }
+    }
+
+    private static final Slot NOTHING = new Slot(null, List.of());
 
     static {
         NOTHING.complete(List.of());
@@ -163,12 +178,10 @@ public final class PreviewStructures {
                     continue;
                 }
                 // the pick among the entries needs each of them made, so one of these takes its whole set with it
-                if (i.structure instanceof StrongholdStructure) {
-                    whole = "the layout of a stronghold uses static state shared with real generation";
-                } else if (i.structure instanceof EndCityStructure && !Features.endCityLock()) {
+                if (i.structure instanceof EndCityStructure && !Features.endCityLock()) {
                     whole = "EndCityPieces could not be locked";
                 } else if (i.modded && !Features.structureLock()) {
-                    whole = "modded structure code cannot be kept apart from real generation (missing hook)";
+                    whole = "its code cannot be kept apart from real generation (missing hook)";
                 }
                 any |= i.visible;
             }
@@ -231,8 +244,15 @@ public final class PreviewStructures {
             }
         }
         if (busy != null) {
-            // being made by another thread right now
             for (Slot s : busy) {
+                make(s);
+            }
+            // the others are being made by another thread right now
+            for (Slot s : busy) {
+                BuildPool.Job j = s.job;
+                if (!s.isDone() && j != null) {
+                    j.hurry();
+                }
                 out.look(s.join());
             }
         }
@@ -290,7 +310,66 @@ public final class PreviewStructures {
         return true;
     }
 
-    /** The slot of a start chunk, filled by this thread if no other has it. */
+    /**
+     * For a chunk that is about to be built on the pool: the starts around it (and the chunks it takes terrain from) that
+     * are not made yet, each put on the pool as a job of its own. A big village takes a tenth of a second or more; the
+     * other workers build something else meanwhile instead of all waiting for it.
+     *
+     * @return done when they are made; null if nothing is missing
+     */
+    @Nullable
+    CompletableFuture<Void> pending(ChunkPos pos, BuildPool pool, int cls) {
+        List<Slot> missing = null;
+        int reach = REACH + 2;
+        for (int cx = pos.x - reach; cx <= pos.x + reach; cx++) {
+            for (int cz = pos.z - reach; cz <= pos.z + reach; cz++) {
+                Slot s = slot(cx, cz);
+                if (s != NOTHING && !s.isDone()) {
+                    missing = missing == null ? new ArrayList<>() : missing;
+                    missing.add(s);
+                }
+            }
+        }
+        if (missing == null) {
+            return null;
+        }
+        for (Slot s : missing) {
+            BuildPool.Job job;
+            boolean fresh = false;
+            synchronized (s) {
+                if (s.job == null) {
+                    s.job = new StartJob(s, cls, pool.nextSeq());
+                    fresh = true;
+                }
+                job = s.job;
+            }
+            if (fresh) {
+                pool.submit(job);
+            } else {
+                pool.promote(job, cls, Double.NEGATIVE_INFINITY);
+            }
+        }
+        return CompletableFuture.allOf(missing.toArray(new CompletableFuture[0]));
+    }
+
+    private final class StartJob extends BuildPool.Job {
+        private final Slot slot;
+
+        StartJob(Slot slot, int cls, long seq) {
+            super(cls, Double.NEGATIVE_INFINITY, seq);
+            this.slot = slot;
+        }
+
+        @Override
+        protected void compute() {
+            make(slot);
+        }
+
+        @Override
+        protected void onCancelled() {}
+    }
+
+    /** The slot of a start chunk. */
     private Slot slot(int cx, int cz) {
         Long key = ChunkPos.asLong(cx, cz);
         Slot s = starts.get(key);
@@ -311,19 +390,23 @@ public final class PreviewStructures {
             starts.put(key, NOTHING);
             return NOTHING;
         }
-        Slot mine = new Slot();
+        Slot mine = new Slot(new ChunkPos(cx, cz), here);
         s = starts.putIfAbsent(key, mine);
-        if (s != null) {
-            return s;
+        return s != null ? s : mine;
+    }
+
+    /** Makes the starts of a slot on this thread, unless another thread has it. */
+    private void make(Slot slot) {
+        if (slot.isDone() || !slot.taken.compareAndSet(false, true)) {
+            return;
         }
         List<Start> made = new ArrayList<>(1);
         try {
-            ChunkPos pos = new ChunkPos(cx, cz);
-            for (Candidates c : here) {
+            for (Candidates c : slot.here) {
                 if (c.entries.stream().anyMatch(e -> made.stream().anyMatch(m -> m.info.structure == e.structure().value()))) {
                     continue; // as createStructures: another set already put one of them here
                 }
-                Start start = pick(c, pos);
+                Start start = pick(c, slot.pos);
                 if (start != null) {
                     made.add(start);
                 }
@@ -332,11 +415,10 @@ public final class PreviewStructures {
             Previews.logOnce("finding the preview structures of a chunk failed", t);
         } finally {
             if (made.isEmpty()) {
-                starts.replace(key, mine, NOTHING);
+                starts.replace(slot.pos.toLong(), slot, NOTHING);
             }
-            mine.complete(made.isEmpty() ? List.of() : List.copyOf(made));
+            slot.complete(List.copyOf(made));
         }
-        return mine;
     }
 
     /** The pick of ChunkGenerator.createStructures: by weight, and the next one if a structure does not fit there. */
@@ -423,7 +505,7 @@ public final class PreviewStructures {
         }
         boolean modded = i.modded || FeatureLock.moddedPieces(s);
         if (modded && !Features.structureLock()) {
-            leftOut.put(i.id, "modded pieces cannot be kept apart from real generation (missing hook)");
+            leftOut.put(i.id, "its pieces cannot be kept apart from real generation (missing hook)");
             return Made.UNKNOWN;
         }
         return new Made(new Start(i, s, shared, modded), false);
@@ -651,7 +733,9 @@ public final class PreviewStructures {
         List<Start> list = new ArrayList<>();
         for (int cx = x0; cx <= x1; cx++) {
             for (int cz = z0; cz <= z1; cz++) {
-                for (Start s : slot(cx, cz).join()) {
+                Slot slot = slot(cx, cz);
+                make(slot);
+                for (Start s : slot.join()) {
                     if (s.info.visible) {
                         list.add(s);
                     }

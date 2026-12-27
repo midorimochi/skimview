@@ -12,7 +12,8 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
  * a mod's feature may keep state in fields; vanilla's own features do not. A preview therefore runs features that are
  * not vanilla's alone (write lock), and real generation takes the read lock for them (mixin ConfiguredFeatureMixin):
  * real generation never waits for itself, only for the one modded feature a preview is placing at that moment. The same
- * goes for modded structures (mixins StructureMixin and StructureStartMixin).
+ * goes for modded structures (mixins StructureMixin and StructureStartMixin), and for the few vanilla ones that do keep
+ * state in static fields: strongholds and fortresses (piece weights) and jungle temples (the choice of stones).
  */
 public final class FeatureLock {
     static final ReentrantReadWriteLock LOCK = new ReentrantReadWriteLock();
@@ -20,10 +21,13 @@ public final class FeatureLock {
     private static volatile boolean used;
     /** Depth of features being placed for a preview on this thread. */
     private static final ThreadLocal<int[]> IN_PREVIEW = ThreadLocal.withInitial(() -> new int[1]);
+    private static final String STRUCTURES = "net.minecraft.world.level.levelgen.structure.structures.";
     private static final ClassValue<Boolean> VANILLA = new ClassValue<>() {
         @Override
         protected Boolean computeValue(Class<?> type) {
-            return type.getName().startsWith("net.minecraft.");
+            String n = type.getName();
+            return n.startsWith("net.minecraft.") && !n.startsWith(STRUCTURES + "Stronghold") && !n.startsWith(STRUCTURES + "NetherFortress")
+                    && !n.startsWith(STRUCTURES + "JungleTemplePiece");
         }
     };
 
@@ -37,6 +41,7 @@ public final class FeatureLock {
         return isVanilla(feature.getClass());
     }
 
+    /** Vanilla's, and safe to run in two places at once. */
     static boolean isVanilla(Class<?> type) {
         return VANILLA.get(type);
     }
