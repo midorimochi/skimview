@@ -1,0 +1,90 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.148'
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = mod_id
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = project.neo_version
+
+    // DistanceManager internals for the fast-travel load radius (also loaded at runtime via neoforge.mods.toml)
+    accessTransformers = files('src/main/resources/META-INF/accesstransformer.cfg')
+    validateAccessTransformers = true
+
+    runs {
+        server {
+            server()
+            gameDirectory = project.file('run/server')
+            programArgument '--nogui'
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+repositories {
+    maven {
+        name = 'RyanHCode (Sable)'
+        url = 'https://maven.ryanhcode.dev/releases'
+        content { includeGroupByRegex 'dev\\.ryanhcode\\..*' }
+    }
+}
+
+dependencies {
+    // Sable is optional at runtime; only standin/SableBridge touches its classes (after a ModList check)
+    compileOnly("dev.ryanhcode.sable:sable-neoforge-1.21.1:2.0.6") { transitive = false }
+    compileOnly("dev.ryanhcode.sable-companion:sable-companion-common-1.21.1:1.6.0") { transitive = false }
+}
+
+var generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            neo_version            : neo_version,
+            neo_version_range      : neo_version_range,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+            mod_authors            : mod_authors,
+            mod_description        : mod_description
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from 'src/main/templates'
+    into 'build/generated/sources/modMetadata'
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+jar {
+    from('LICENSE')
+}
+
+// Copies the release jar to dist/.
+tasks.register('dist', Copy) {
+    from tasks.named('jar')
+    into 'dist'
+}
+
+// `gradlew build` also fills dist/.
+tasks.named('build') {
+    finalizedBy 'dist'
+}

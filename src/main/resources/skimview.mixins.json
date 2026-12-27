@@ -1,0 +1,31 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "mixinPriority": 1500,
+  "package": "net.stratrixa.skimview.mixin",
+  "plugin": "net.stratrixa.skimview.SkimViewMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "DistanceManagerMixin",
+    "FixedPlayerDistanceChunkTrackerMixin",
+    "ServerChunkCacheMixin",
+    "LevelMixin",
+    "ChunkMapMixin",
+    "BlockStateBaseMixin",
+    "LevelTicksMixin",
+    "EndCityPiecesMixin",
+    "ConfiguredFeatureMixin",
+    "PreviewChunkGuardMixin",
+    "LevelChunkMixin",
+    "SableRapierPipelineMixin",
+    "NeighborUpdatesMixin",
+    "ShapeUpdateMixin",
+    "MinecraftServerMixin",
+    "ServerGamePacketListenerMixin",
+    "LithiumSweeperMixin",
+    "LithiumSupportMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

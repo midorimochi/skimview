@@ -1,0 +1,539 @@
+package net.stratrixa.skimview.preview;
+
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.Predicate;
+import javax.annotation.Nullable;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.DifficultyInstance;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.flag.FeatureFlagSet;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkSource;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.level.gameevent.GameEvent;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.lighting.LevelLightEngine;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.ticks.BlackholeTickAccess;
+import net.minecraft.world.ticks.LevelTickAccess;
+
+/**
+ * What a feature sees while it decorates one preview chunk: the {@link Terrain} of the chunk and its 8 neighbours, with
+ * the blocks placed so far, answering like vanilla's WorldGenRegion in the FEATURES step. Sections are copied on the
+ * first write, so the shared terrain is never changed; every write is remembered and becomes the chunk's
+ * {@link Overlay}. One thread only.
+ *
+ * <p>Nothing here reaches the real chunks. What cannot be answered (the ServerLevel, a chunk's raw sections) throws,
+ * and the caller then drops that feature.
+ */
+final class FeatureRegion implements WorldGenLevel {
+    private static final ResourceLocation RANDOM_NAME = ResourceLocation.withDefaultNamespace("worldgen_region_random");
+    private static final BlockState AIR = Blocks.AIR.defaultBlockState();
+    private static final BlockState VOID_AIR = Blocks.VOID_AIR.defaultBlockState();
+
+    private final PreviewBuilder b;
+    private final ServerLevel level;
+    private final int cx;
+    private final int cz;
+    /** Index (dx + 1) + (dz + 1) * 3. */
+    private final Terrain[] terrain;
+    private final LevelChunkSection[][] sections = new LevelChunkSection[9][];
+    private final boolean[][] owned = new boolean[9][];
+    /** Live heights by {@link Terrain#kind}; the _WG types stay those of the terrain, as in vanilla. */
+    private final int[][][] heights = new int[9][][];
+    private final RegionChunk[] chunks = new RegionChunk[9];
+    private final BiomeManager biomeManager;
+    private final int minY;
+    private final int maxY;
+    @Nullable
+    private RandomSource random;
+    private long subTick;
+
+    // write log: chunk index << 24 | packed position, and the state it replaced
+    private final IntArrayList written = new IntArrayList();
+    private final List<BlockState> replaced = new ArrayList<>();
+
+    FeatureRegion(PreviewBuilder b, ChunkPos center, Terrain[] terrain) {
+        this.b = b;
+        this.level = b.level;
+        this.cx = center.x;
+        this.cz = center.z;
+        this.terrain = terrain;
+        this.minY = b.levelMinY;
+        this.maxY = b.levelMinY + b.levelHeight;
+        for (int i = 0; i < 9; i++) {
+            sections[i] = terrain[i].sections;
+            heights[i] = terrain[i].heights;
+        }
+        this.biomeManager = new BiomeManager(this, BiomeManager.obfuscateSeed(level.getSeed()));
+    }
+
+    // ---------------------------------------------------------------- blocks
+
+    /** -1 if outside the 3 x 3 chunks. */
+    private int index(int blockX, int blockZ) {
+        int dx = (blockX >> 4) - cx + 1;
+        int dz = (blockZ >> 4) - cz + 1;
+        return (dx | dz) < 0 || dx > 2 || dz > 2 ? -1 : dx + dz * 3;
+    }
+
+    private BlockState state(int x, int y, int z) {
+        if (y < minY || y >= maxY) {
+            return VOID_AIR;
+        }
+        int i = index(x, z);
+        // further out vanilla sees chunks that hold no blocks yet
+        return i < 0 ? AIR : sections[i][(y - minY) >> 4].getBlockState(x & 15, y & 15, z & 15);
+    }
+
+    @Override
+    public BlockState getBlockState(BlockPos pos) {
+        return state(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    @Override
+    public FluidState getFluidState(BlockPos pos) {
+        return state(pos.getX(), pos.getY(), pos.getZ()).getFluidState();
+    }
+
+    @Override
+    public boolean isStateAtPosition(BlockPos pos, Predicate<BlockState> test) {
+        return test.test(getBlockState(pos));
+    }
+
+    @Override
+    public boolean isFluidAtPosition(BlockPos pos, Predicate<FluidState> test) {
+        return test.test(getFluidState(pos));
+    }
+
+    @Override
+    public boolean ensureCanWrite(BlockPos pos) {
+        return index(pos.getX(), pos.getZ()) >= 0;
+    }
+
+    @Override
+    public boolean setBlock(BlockPos pos, BlockState state, int flags, int recursion) {
+        int i = index(pos.getX(), pos.getZ());
+        if (i < 0) {
+            return false;
+        }
+        int y = pos.getY();
+        if (y < minY || y >= maxY) {
+            return true;
+        }
+        int x = pos.getX() & 15;
+        int z = pos.getZ() & 15;
+        BlockState old = put(i, x, y, z, state);
+        if (old != state) {
+            written.add(i << 24 | Overlay.pack(x, y - minY, z));
+            replaced.add(old);
+        }
+        return true;
+    }
+
+    private BlockState put(int i, int x, int y, int z, BlockState state) {
+        int si = (y - minY) >> 4;
+        LevelChunkSection s = sections[i][si];
+        BlockState old = s.getBlockState(x, y & 15, z);
+        if (old == state) {
+            return old;
+        }
+        if (owned[i] == null) {
+            owned[i] = new boolean[sections[i].length];
+            sections[i] = sections[i].clone();
+            int[][] h = new int[Terrain.KINDS][];
+            for (int k = 0; k < Terrain.KINDS; k++) {
+                h[k] = terrain[i].heights[k].clone();
+            }
+            heights[i] = h;
+        }
+        if (!owned[i][si]) {
+            owned[i][si] = true;
+            s = PreviewBuilder.copySection(s);
+            sections[i][si] = s;
+        }
+        s.setBlockState(x, y & 15, z, state, false);
+        // Heightmap.update
+        int col = x + z * 16;
+        for (int k = 0; k < Terrain.KINDS; k++) {
+            int[] h = heights[i][k];
+            int first = h[col];
+            if (y <= first - 2) {
+                continue;
+            }
+            if (Terrain.counts(k, state)) {
+                if (y >= first) {
+                    h[col] = y + 1;
+                }
+            } else if (first - 1 == y) {
+                int yy = y - 1;
+                while (yy >= minY && !Terrain.counts(k, sections[i][(yy - minY) >> 4].getBlockState(x, yy & 15, z))) {
+                    yy--;
+                }
+                h[col] = yy + 1;
+            }
+        }
+        return old;
+    }
+
+    @Override
+    public boolean removeBlock(BlockPos pos, boolean moving) {
+        return setBlock(pos, AIR, 3);
+    }
+
+    @Override
+    public boolean destroyBlock(BlockPos pos, boolean drop, @Nullable Entity entity, int recursion) {
+        return !getBlockState(pos).isAir() && setBlock(pos, AIR, 3, recursion);
+    }
+
+    /** Block entities have no contents in a preview; the finished chunk gets their type and position from the blocks. */
+    @Nullable
+    @Override
+    public BlockEntity getBlockEntity(BlockPos pos) {
+        return null;
+    }
+
+    // ---------------------------------------------------------------- the write log
+
+    int mark() {
+        return written.size();
+    }
+
+    /** Takes back every write since {@link #mark}. */
+    void rollback(int mark) {
+        for (int n = written.size() - 1; n >= mark; n--) {
+            int w = written.getInt(n);
+            put(w >>> 24, Overlay.x(w), minY + Overlay.y(w), Overlay.z(w), replaced.get(n));
+            replaced.remove(n);
+        }
+        written.size(mark);
+    }
+
+    Overlay overlay() {
+        if (written.isEmpty()) {
+            return Overlay.EMPTY;
+        }
+        IntArrayList[] pos = new IntArrayList[9];
+        List<List<BlockState>> states = new ArrayList<>(Collections.nCopies(9, null));
+        IntOpenHashSet seen = new IntOpenHashSet(written.size());
+        for (int n = 0; n < written.size(); n++) {
+            int w = written.getInt(n);
+            if (!seen.add(w)) {
+                continue;
+            }
+            int i = w >>> 24;
+            int si = Overlay.y(w) >> 4;
+            int ly = Overlay.y(w) & 15;
+            BlockState now = sections[i][si].getBlockState(Overlay.x(w), ly, Overlay.z(w));
+            if (now == terrain[i].sections[si].getBlockState(Overlay.x(w), ly, Overlay.z(w))) {
+                continue;
+            }
+            if (pos[i] == null) {
+                pos[i] = new IntArrayList();
+                states.set(i, new ArrayList<>());
+            }
+            pos[i].add(w & 0xFFFFFF);
+            states.get(i).add(now);
+        }
+        int[][] p = new int[9][];
+        BlockState[][] s = new BlockState[9][];
+        for (int i = 0; i < 9; i++) {
+            if (pos[i] != null) {
+                p[i] = pos[i].toIntArray();
+                s[i] = states.get(i).toArray(new BlockState[0]);
+            }
+        }
+        return new Overlay(p, s);
+    }
+
+    // ---------------------------------------------------------------- heights, biomes
+
+    @Override
+    public int getHeight(Heightmap.Types type, int x, int z) {
+        int i = index(x, z);
+        if (i < 0) {
+            return minY;
+        }
+        int[][] h = type == Heightmap.Types.WORLD_SURFACE_WG || type == Heightmap.Types.OCEAN_FLOOR_WG ? terrain[i].heights : heights[i];
+        return h[Terrain.kind(type)][(x & 15) + (z & 15) * 16];
+    }
+
+    @Override
+    public int getHeight() {
+        return b.levelHeight;
+    }
+
+    @Override
+    public int getMinBuildHeight() {
+        return minY;
+    }
+
+    @Override
+    public BiomeManager getBiomeManager() {
+        return biomeManager;
+    }
+
+    @Override
+    public Holder<Biome> getNoiseBiome(int x, int y, int z) {
+        int i = index(QuartPos.toBlock(x), QuartPos.toBlock(z));
+        if (i < 0) {
+            return getUncachedNoiseBiome(x, y, z);
+        }
+        if (y <= QuartPos.fromBlock(minY) + 1 && terrain[i].computedMinY > minY + 8) {
+            // features that find their own height have their biome checked at the bottom of the world
+            return getUncachedNoiseBiome(x, y, z);
+        }
+        int yy = Math.max(0, Math.min(b.levelHeight - 1, QuartPos.toBlock(y) - minY));
+        return terrain[i].sections[yy >> 4].getNoiseBiome(x & 3, (yy & 15) >> 2, z & 3);
+    }
+
+    @Override
+    public Holder<Biome> getUncachedNoiseBiome(int x, int y, int z) {
+        return level.getUncachedNoiseBiome(x, y, z);
+    }
+
+    // ---------------------------------------------------------------- chunks
+
+    @Override
+    public boolean hasChunk(int x, int z) {
+        return Math.max(Math.abs(x - cx), Math.abs(z - cz)) <= 8;
+    }
+
+    @Nullable
+    @Override
+    public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean load) {
+        int i = index(x << 4, z << 4);
+        if (i < 0) {
+            throw new UnsupportedOperationException("chunk " + x + ", " + z + " is too far from the decorated chunk");
+        }
+        if (chunks[i] == null) {
+            chunks[i] = new RegionChunk(new ChunkPos(x, z));
+        }
+        return chunks[i];
+    }
+
+    /** A chunk of the region for code that goes through the chunk: blocks and heights only. */
+    private final class RegionChunk extends ProtoChunk {
+        RegionChunk(ChunkPos pos) {
+            super(pos, UpgradeData.EMPTY, terrain[index(pos.getMinBlockX(), pos.getMinBlockZ())].sections, new net.minecraft.world.ticks.ProtoChunkTicks<>(),
+                    new net.minecraft.world.ticks.ProtoChunkTicks<>(), level, b.biomes, null);
+        }
+
+        private BlockPos inChunk(BlockPos pos) {
+            return new BlockPos(getPos().getMinBlockX() + (pos.getX() & 15), pos.getY(), getPos().getMinBlockZ() + (pos.getZ() & 15));
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return FeatureRegion.this.getBlockState(inChunk(pos));
+        }
+
+        @Override
+        public FluidState getFluidState(BlockPos pos) {
+            return FeatureRegion.this.getFluidState(inChunk(pos));
+        }
+
+        @Nullable
+        @Override
+        public BlockState setBlockState(BlockPos pos, BlockState state, boolean moving) {
+            BlockPos p = inChunk(pos);
+            BlockState old = FeatureRegion.this.getBlockState(p);
+            FeatureRegion.this.setBlock(p, state, 2);
+            return old;
+        }
+
+        @Override
+        public int getHeight(Heightmap.Types type, int x, int z) {
+            return FeatureRegion.this.getHeight(type, getPos().getMinBlockX() + (x & 15), getPos().getMinBlockZ() + (z & 15)) - 1;
+        }
+
+        @Override
+        public Holder<Biome> getNoiseBiome(int x, int y, int z) {
+            return FeatureRegion.this.getNoiseBiome(x, y, z);
+        }
+
+        @Override
+        public void markPosForPostprocessing(BlockPos pos) {}
+
+        /** Writing to a section directly would change the shared terrain. */
+        @Override
+        public LevelChunkSection[] getSections() {
+            throw new UnsupportedOperationException("no raw sections in a preview");
+        }
+    }
+
+    // ---------------------------------------------------------------- the rest of the level, as WorldGenRegion
+
+    @Override
+    public ServerLevel getLevel() {
+        throw new UnsupportedOperationException("no ServerLevel in a preview");
+    }
+
+    @Override
+    public ChunkSource getChunkSource() {
+        throw new UnsupportedOperationException("no chunk source in a preview");
+    }
+
+    @Nullable
+    @Override
+    public MinecraftServer getServer() {
+        return level.getServer();
+    }
+
+    @Override
+    public long getSeed() {
+        return level.getSeed();
+    }
+
+    @Override
+    public RandomSource getRandom() {
+        if (random == null) {
+            random = b.random.getOrCreateRandomFactory(RANDOM_NAME).at(new ChunkPos(cx, cz).getWorldPosition());
+        }
+        return random;
+    }
+
+    @Override
+    public RegistryAccess registryAccess() {
+        return level.registryAccess();
+    }
+
+    @Override
+    public FeatureFlagSet enabledFeatures() {
+        return level.enabledFeatures();
+    }
+
+    @Override
+    public LevelData getLevelData() {
+        return level.getLevelData();
+    }
+
+    @Override
+    public DimensionType dimensionType() {
+        return level.dimensionType();
+    }
+
+    @Override
+    public DifficultyInstance getCurrentDifficultyAt(BlockPos pos) {
+        return new DifficultyInstance(level.getDifficulty(), level.getDayTime(), 0L, level.getMoonBrightness());
+    }
+
+    @Override
+    public WorldBorder getWorldBorder() {
+        return level.getWorldBorder();
+    }
+
+    @Deprecated
+    @Override
+    public int getSeaLevel() {
+        return level.getSeaLevel();
+    }
+
+    @Override
+    public LevelLightEngine getLightEngine() {
+        return level.getLightEngine();
+    }
+
+    @Override
+    public float getShade(Direction direction, boolean shade) {
+        return 1.0F;
+    }
+
+    @Override
+    public int getSkyDarken() {
+        return 0;
+    }
+
+    @Override
+    public boolean isClientSide() {
+        return false;
+    }
+
+    @Override
+    public long nextSubTickCount() {
+        return subTick++;
+    }
+
+    @Override
+    public LevelTickAccess<Block> getBlockTicks() {
+        return BlackholeTickAccess.emptyLevelList();
+    }
+
+    @Override
+    public LevelTickAccess<Fluid> getFluidTicks() {
+        return BlackholeTickAccess.emptyLevelList();
+    }
+
+    /** Entities are not part of a preview. */
+    @Override
+    public boolean addFreshEntity(Entity entity) {
+        return true;
+    }
+
+    @Override
+    public <T extends Entity> List<T> getEntities(EntityTypeTest<Entity, T> type, AABB box, Predicate<? super T> test) {
+        return Collections.emptyList();
+    }
+
+    @Override
+    public List<Entity> getEntities(@Nullable Entity except, AABB box, @Nullable Predicate<? super Entity> test) {
+        return Collections.emptyList();
+    }
+
+    @Override
+    public List<Player> players() {
+        return Collections.emptyList();
+    }
+
+    @Nullable
+    @Override
+    public Player getNearestPlayer(double x, double y, double z, double distance, @Nullable Predicate<Entity> test) {
+        return null;
+    }
+
+    @Override
+    public void playSound(@Nullable Player player, BlockPos pos, SoundEvent sound, SoundSource source, float volume, float pitch) {}
+
+    @Override
+    public void addParticle(ParticleOptions particle, double x, double y, double z, double dx, double dy, double dz) {}
+
+    @Override
+    public void levelEvent(@Nullable Player player, int type, BlockPos pos, int data) {}
+
+    @Override
+    public void gameEvent(Holder<GameEvent> event, Vec3 pos, GameEvent.Context context) {}
+}
