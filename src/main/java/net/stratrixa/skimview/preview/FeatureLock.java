@@ -19,6 +19,8 @@ public final class FeatureLock {
     static final ReentrantReadWriteLock LOCK = new ReentrantReadWriteLock();
     /** True once a dimension places features in previews; until then real generation does not lock. */
     private static volatile boolean used;
+    /** The same for structures. */
+    private static volatile boolean usedByStructures;
     /** Depth of features being placed for a preview on this thread. */
     private static final ThreadLocal<int[]> IN_PREVIEW = ThreadLocal.withInitial(() -> new int[1]);
     private static final String STRUCTURES = "net.minecraft.world.level.levelgen.structure.structures.";
@@ -37,6 +39,10 @@ public final class FeatureLock {
         used = true;
     }
 
+    static void useForStructures() {
+        usedByStructures = true;
+    }
+
     static boolean isVanilla(Feature<?> feature) {
         return isVanilla(feature.getClass());
     }
@@ -53,12 +59,12 @@ public final class FeatureLock {
 
     /** Real generation is about to lay out this structure. */
     public static boolean needsReadLock(Structure structure) {
-        return used && !isVanilla(structure.getClass()) && IN_PREVIEW.get()[0] == 0;
+        return usedByStructures && !isVanilla(structure.getClass()) && IN_PREVIEW.get()[0] == 0;
     }
 
     /** Real generation is about to place this structure: also locks for a mod's pieces in a vanilla structure type. */
     public static boolean needsReadLock(StructureStart start) {
-        if (!used || IN_PREVIEW.get()[0] != 0) {
+        if (!usedByStructures || IN_PREVIEW.get()[0] != 0) {
             return false;
         }
         return !isVanilla(start.getStructure().getClass()) || moddedPieces(start);

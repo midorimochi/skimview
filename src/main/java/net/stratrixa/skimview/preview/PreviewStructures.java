@@ -144,6 +144,7 @@ public final class PreviewStructures {
         this.infos = infos;
         this.sets = sets;
         this.leftOut = leftOut;
+        FeatureLock.useForStructures();
     }
 
     /** Server thread. Null when no structure can be shown in this dimension. */
