@@ -34,7 +34,7 @@ public final class Config {
     public static final ModConfigSpec.BooleanValue PREVIEW_TERRAIN;
     public static final ModConfigSpec.BooleanValue PREVIEW_VEGETATION;
     public static final ModConfigSpec.IntValue PREVIEW_CACHE_CHUNKS;
-    public static final ModConfigSpec.ConfigValue<List<? extends String>> PREVIEW_STRUCTURES;
+    public static final ModConfigSpec.BooleanValue PREVIEW_STRUCTURES;
     public static final ModConfigSpec.BooleanValue DEBUG_NEAR_LOG;
     public static final ModConfigSpec.IntValue PREVIEW_WARMUP_CHUNKS;
     public static final ModConfigSpec.BooleanValue DEBUG_SYNC_BUILD_LOG;
@@ -109,18 +109,18 @@ public final class Config {
                         "Set through JNA when each thread starts; if that fails, nothing changes. 0 = off. Other systems: ignored.",
                         "Read when a world starts.")
                 .defineInRange("workerNice", 0, 0, 19);
-        PREVIEW_TERRAIN = b.comment("Where nothing is generated yet, compute the terrain shape from the seed (no caves of",
-                        "neighbours or structures except previewStructures) and use it for stand-in chunks and, for fast players,",
-                        "for chunk packets. Only dimensions with a noise-based generator.")
+        PREVIEW_TERRAIN = b.comment("Where nothing is generated yet, compute the terrain shape from the seed (no caves)",
+                        "and use it for stand-in chunks and, for fast players, for chunk packets. Only dimensions with a noise-based generator.")
                 .define("previewTerrain", true);
         PREVIEW_VEGETATION = b.comment("Also place trees, plants and other surface features (icebergs, boulders, ice spikes) into the preview",
                         "terrain, where the real ones will be. Costs more CPU per preview chunk. Off = bare terrain.")
                 .define("previewVegetation", true);
         PREVIEW_CACHE_CHUNKS = b.comment("Preview chunks kept per dimension (least recently used are dropped).")
                 .defineInRange("previewCacheChunks", 1024, 16, 65536);
-        PREVIEW_STRUCTURES = b.comment("Structures placed into the preview terrain. Only structures made of template pieces work.")
-                .defineListAllowEmpty("previewStructures", List.of("minecraft:end_city"), () -> "minecraft:end_city",
-                        o -> o instanceof String s && ResourceLocation.tryParse(s) != null);
+        PREVIEW_STRUCTURES = b.comment("Also show structures (villages, outposts, shipwrecks, End cities, those of other mods and data packs) in the",
+                        "preview terrain, where the real ones will be: buildings only, no mobs, nothing in the chests. Underground",
+                        "structures are left out. Read when a world starts.")
+                .define("previewStructures", true);
         PREVIEW_WARMUP_CHUNKS = b.comment("Once per game, build this many preview chunks per dimension in the background (behind any real work) and",
                         "throw them away, so that Java has compiled the preview code before the first fast flight. A dedicated server",
                         "does it at its start; in singleplayer it begins 15 s after you entered the dimension. 0 = off.")

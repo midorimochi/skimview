@@ -41,8 +41,9 @@ import net.stratrixa.skimview.Config;
 import net.stratrixa.skimview.SkimView;
 
 /**
- * Trees and other surface features for the preview chunks of one dimension, at the places real generation
- * would put them: the same features in the same order with the same seeds as ChunkGenerator.applyBiomeDecoration.
+ * Trees and other surface features, and the structures of {@link PreviewStructures}, for the preview chunks of one
+ * dimension, at the places real generation would put them: the same structures and features in the same order with the
+ * same seeds as ChunkGenerator.applyBiomeDecoration. So trees see the houses that stand before them.
  *
  * <p>Features reach into the neighbour chunks, so a finished chunk is built from parts that are shared and cached:
  * the bare {@link Terrain} of a chunk, and the {@link Overlay} a chunk's features make (needs the terrain of the 3 x 3
@@ -51,13 +52,15 @@ import net.stratrixa.skimview.SkimView;
  *
  * <p>Whoever needs a part first computes it on its own thread; a thread only waits for a part that another thread is
  * computing right now, never for something queued. Terrain waits for nothing, overlays only for terrain and finished
- * chunks only for both, so this cannot deadlock. The server thread waits for at most one terrain ({@link #buildQuick}).
+ * chunks only for both, so this cannot deadlock (a terrain can wait for structure starts, which wait for nothing). The
+ * server thread waits for at most one terrain ({@link #buildQuick}), and never for a structure start.
  */
 final class PreviewVegetation {
     /** Steps whose features are placed. The others are underground, are structures, or do not show (ores, springs). */
     private static final int[] STEPS = {
             GenerationStep.Decoration.RAW_GENERATION.ordinal(), GenerationStep.Decoration.LOCAL_MODIFICATIONS.ordinal(),
             GenerationStep.Decoration.SURFACE_STRUCTURES.ordinal(), GenerationStep.Decoration.VEGETAL_DECORATION.ordinal()};
+    private static final Entry[][] NO_FEATURES = new Entry[STEPS.length][0];
 
     /** Features that failed in a preview, by id: not tried again in this game session (any dimension). */
     private static final Map<String, String> DISABLED = new ConcurrentHashMap<>();
@@ -65,6 +68,7 @@ final class PreviewVegetation {
     // statistics (any thread)
     static final AtomicLong QUICK = new AtomicLong();
     static final AtomicLong QUICK_MISSING = new AtomicLong();
+    static final AtomicLong QUICK_NO_START = new AtomicLong();
     /** Terrain, overlay and merge: count and ns, for previewtest. */
     static final LongAdder[] COST = {new LongAdder(), new LongAdder(), new LongAdder(), new LongAdder(), new LongAdder(), new LongAdder()};
     /** ns per feature id while {@link #profile} is on. */
@@ -74,6 +78,7 @@ final class PreviewVegetation {
     private final PreviewBuilder b;
     private final ChunkGenerator generator;
     private final List<FeatureSorter.StepFeatureData> steps;
+    private final boolean readable;
     private final Function<Holder<Biome>, net.minecraft.world.level.biome.BiomeGenerationSettings> settings;
     private final Registry<PlacedFeature> placedFeatures;
     private final Set<Holder<Biome>> possibleBiomes;
@@ -87,7 +92,19 @@ final class PreviewVegetation {
     PreviewVegetation(PreviewBuilder b) {
         this.b = b;
         this.generator = b.level.getChunkSource().getGenerator();
-        this.steps = generator.featuresPerStep.get();
+        List<FeatureSorter.StepFeatureData> list = List.of();
+        boolean ok = false;
+        try {
+            list = generator.featuresPerStep.get();
+            ok = true;
+        } catch (Throwable t) {
+            if (b.structures == null) {
+                throw t;
+            }
+            Previews.logOnce("reading the features of " + b.level.dimension().location() + " failed; previews there have no trees", t);
+        }
+        this.steps = list;
+        this.readable = ok;
         this.settings = generator.generationSettingsGetter;
         this.placedFeatures = b.level.registryAccess().registryOrThrow(Registries.PLACED_FEATURE);
         this.possibleBiomes = Set.copyOf(generator.getBiomeSource().possibleBiomes());
@@ -176,6 +193,11 @@ final class PreviewVegetation {
 
     // ---------------------------------------------------------------- build
 
+    /** Features are placed (else only structures). */
+    private boolean features() {
+        return readable && Config.PREVIEW_VEGETATION.get();
+    }
+
     /** The finished preview chunk, computing the missing parts on this thread. */
     PreviewChunk build(ChunkPos pos) {
         long t0 = System.nanoTime();
@@ -200,7 +222,26 @@ final class PreviewVegetation {
         if (missing > 0) {
             QUICK_MISSING.incrementAndGet();
         }
-        return merge(pos, terrain(pos), around, t0);
+        return merge(pos, quickTerrain(pos), around, t0);
+    }
+
+    /**
+     * Server thread: the terrain, but without waiting for a structure start (a big one takes a tenth of a second). While
+     * one is missing, the ground is made for those that are known, for this one use.
+     */
+    private Terrain quickTerrain(ChunkPos pos) {
+        if (b.structures == null) {
+            return terrain(pos);
+        }
+        Terrain t = terrains.finished(pos.toLong());
+        if (t != null) {
+            return t;
+        }
+        if (b.structures.ready(pos)) {
+            return terrain(pos);
+        }
+        QUICK_NO_START.incrementAndGet();
+        return b.terrain(pos, PreviewBuilder.Mode.PREVIEW, true);
     }
 
     private Terrain terrain(ChunkPos pos) {
@@ -222,7 +263,7 @@ final class PreviewVegetation {
         long m0 = System.nanoTime();
         LevelChunkSection[] sections = t.sections.clone();
         boolean[] owned = new boolean[sections.length];
-        List<PreviewBuilder.BlockEntityAt> blockEntities = new ArrayList<>(t.blockEntities);
+        List<PreviewBuilder.BlockEntityAt> blockEntities = new ArrayList<>();
         // own features first, then the neighbours'
         for (int n = 0; n < 9; n++) {
             int i = n == 0 ? 4 : n <= 4 ? n - 1 : n;
@@ -272,7 +313,7 @@ final class PreviewVegetation {
 
     // ---------------------------------------------------------------- features
 
-    /** What the features of one chunk place into the 3 x 3 chunks around it. */
+    /** What the structures and features of one chunk place into the 3 x 3 chunks around it. */
     private Overlay overlay(ChunkPos pos) {
         Terrain[] around = around(terrains, pos.x, pos.z, this::makeTerrain).toArray(new Terrain[0]);
         long t0 = System.nanoTime();
@@ -280,7 +321,7 @@ final class PreviewVegetation {
         try {
             o = decorate(pos, around);
         } catch (Throwable t) {
-            Previews.logOnce("placing the vegetation of a preview chunk failed", t);
+            Previews.logOnce("placing the structures and vegetation of a preview chunk failed", t);
             o = Overlay.EMPTY;
         }
         COST[2].increment();
@@ -289,17 +330,12 @@ final class PreviewVegetation {
     }
 
     private Overlay decorate(ChunkPos pos, Terrain[] around) {
-        Set<Holder<Biome>> biomes = new HashSet<>();
-        for (Terrain t : around) {
-            biomes.addAll(t.biomes);
+        List<PreviewStructures.Start> starts = around[4].structures;
+        boolean features = features();
+        if (!features && starts.isEmpty()) {
+            return Overlay.EMPTY;
         }
-        Entry[][] plan = plans.get(biomes);
-        if (plan == null) {
-            plan = plan(biomes);
-            if (plans.size() < 4096) {
-                plans.put(Set.copyOf(biomes), plan);
-            }
-        }
+        Entry[][] plan = features ? plan(around) : NO_FEATURES;
         FeatureRegion region = new FeatureRegion(b, pos, around);
         BlockPos origin = new BlockPos(pos.getMinBlockX(), b.levelMinY, pos.getMinBlockZ());
         WorldgenRandom random = new WorldgenRandom(new XoroshiroRandomSource(RandomSupport.generateUniqueSeed()));
@@ -307,7 +343,10 @@ final class PreviewVegetation {
         // below the computed slice the terrain is only filler: nothing placed there can be seen
         int lowest = around[4].computedMinY;
         boolean timed = profile;
+        int next = 0;
         for (int s = 0; s < STEPS.length; s++) {
+            // in each step the structures come before the features
+            next = structures(pos, starts, next, STEPS[s], region, random, seed);
             for (Entry e : plan[s]) {
                 if (!DISABLED.isEmpty() && DISABLED.containsKey(e.id)) {
                     continue;
@@ -335,7 +374,38 @@ final class PreviewVegetation {
                 }
             }
         }
+        structures(pos, starts, next, Integer.MAX_VALUE, region, random, seed);
         return region.overlay();
+    }
+
+    /** Places the starts from number {@code next} on whose step is not after {@code step}. @return the first one left */
+    private int structures(ChunkPos pos, List<PreviewStructures.Start> starts, int next, int step, FeatureRegion region, WorldgenRandom random,
+                           long seed) {
+        PreviewStructures.Info last = null;
+        while (next < starts.size() && starts.get(next).info().step() <= step) {
+            PreviewStructures.Start s = starts.get(next++);
+            if (s.info() != last) {
+                last = s.info();
+                random.setFeatureSeed(seed, last.index(), last.step());
+            }
+            b.structures.place(s, region, b.structures.manager(pos, starts), random, pos);
+        }
+        return next;
+    }
+
+    private Entry[][] plan(Terrain[] around) {
+        Set<Holder<Biome>> biomes = new HashSet<>();
+        for (Terrain t : around) {
+            biomes.addAll(t.biomes);
+        }
+        Entry[][] plan = plans.get(biomes);
+        if (plan == null) {
+            plan = plan(biomes);
+            if (plans.size() < 4096) {
+                plans.put(Set.copyOf(biomes), plan);
+            }
+        }
+        return plan;
     }
 
     /**

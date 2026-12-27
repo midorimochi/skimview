@@ -2,12 +2,17 @@ package net.stratrixa.skimview.preview;
 
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructurePiece;
+import net.minecraft.world.level.levelgen.structure.StructureStart;
 
 /**
  * Keeps previews and real generation apart where it matters. Vanilla runs the features of a dimension one at a time, so
  * a mod's feature may keep state in fields; vanilla's own features do not. A preview therefore runs features that are
  * not vanilla's alone (write lock), and real generation takes the read lock for them (mixin ConfiguredFeatureMixin):
- * real generation never waits for itself, only for the one modded feature a preview is placing at that moment.
+ * real generation never waits for itself, only for the one modded feature a preview is placing at that moment. The same
+ * goes for modded structures (mixins StructureMixin and StructureStartMixin).
  */
 public final class FeatureLock {
     static final ReentrantReadWriteLock LOCK = new ReentrantReadWriteLock();
@@ -29,12 +34,43 @@ public final class FeatureLock {
     }
 
     static boolean isVanilla(Feature<?> feature) {
-        return VANILLA.get(feature.getClass());
+        return isVanilla(feature.getClass());
+    }
+
+    static boolean isVanilla(Class<?> type) {
+        return VANILLA.get(type);
     }
 
     /** Real generation is about to place this feature: must it hold the read lock? */
     public static boolean needsReadLock(Feature<?> feature) {
         return used && !isVanilla(feature) && IN_PREVIEW.get()[0] == 0;
+    }
+
+    /** Real generation is about to lay out this structure. */
+    public static boolean needsReadLock(Structure structure) {
+        return used && !isVanilla(structure.getClass()) && IN_PREVIEW.get()[0] == 0;
+    }
+
+    /** Real generation is about to place this structure: also locks for a mod's pieces in a vanilla structure type. */
+    public static boolean needsReadLock(StructureStart start) {
+        if (!used || IN_PREVIEW.get()[0] != 0) {
+            return false;
+        }
+        return !isVanilla(start.getStructure().getClass()) || moddedPieces(start);
+    }
+
+    static boolean moddedPieces(StructureStart start) {
+        for (StructurePiece p : start.getPieces()) {
+            if (!isVanilla(p.getClass()) || p instanceof PoolElementStructurePiece pe && !isVanilla(pe.getElement().getClass())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** True on a thread that is placing something into a preview. */
+    public static boolean inPreview() {
+        return IN_PREVIEW.get()[0] != 0;
     }
 
     public static ReentrantReadWriteLock.ReadLock readLock() {

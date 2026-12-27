@@ -28,7 +28,7 @@ import net.stratrixa.skimview.standin.StandIns;
 final class PreviewStore {
     final ServerLevel level;
     final PreviewBuilder builder;
-    /** Null if the features of the dimension could not be read. */
+    /** Places trees and structures. Null if the features of the dimension could not be read. */
     @Nullable
     final PreviewVegetation vegetation;
     private final MinecraftServer server;
@@ -44,9 +44,13 @@ final class PreviewStore {
         this.access = level.registryAccess();
     }
 
-    /** Computes a preview chunk on this thread, with trees if they are on. */
+    /** Computes a preview chunk on this thread, with trees and structures if they are on. */
     PreviewChunk make(ChunkPos pos) {
-        return withVegetation() ? vegetation.build(pos) : builder.build(pos);
+        return decorated() ? vegetation.build(pos) : builder.build(pos);
+    }
+
+    private boolean decorated() {
+        return vegetation != null && (builder.structures != null || Config.PREVIEW_VEGETATION.get());
     }
 
     boolean withVegetation() {
@@ -233,7 +237,7 @@ final class PreviewStore {
     PreviewChunk getOrBuild(long key) {
         BuildPool pool = StandIns.pool();
         Build b;
-        if (withVegetation() && server.isSameThread()) {
+        if (decorated() && server.isSameThread()) {
             // The server thread waits for this one: with trees a chunk can need the terrain of 25 chunks. Take the
             // finished preview, else the terrain with the trees that are ready. Packets still get the full preview.
             synchronized (this) {
@@ -363,6 +367,9 @@ final class PreviewStore {
         ungenerated.clear();
         if (vegetation != null) {
             vegetation.clear();
+        }
+        if (builder.structures != null) {
+            builder.structures.clear();
         }
     }
 

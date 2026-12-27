@@ -62,6 +62,53 @@ public final class PreviewCommands {
         return Commands.literal("compare").then(area(PreviewCommands::compare));
     }
 
+    /** The structures of the previews, from the seed alone: how many are shown, and those starting in a square around a place. */
+    public static LiteralArgumentBuilder<CommandSourceStack> structures() {
+        return Commands.literal("structures").executes(PreviewCommands::structureSummary)
+                .then(Commands.argument("x", IntegerArgumentType.integer())
+                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                .then(Commands.argument("radius", IntegerArgumentType.integer(1, 256)).executes(PreviewCommands::structureList))));
+    }
+
+    private static int structureSummary(CommandContext<CommandSourceStack> c) {
+        PreviewStore store = Previews.store(c.getSource().getLevel());
+        if (store == null || store.builder.structures == null) {
+            c.getSource().sendFailure(Component.literal("skimview: previews show no structures in this dimension"));
+            return 0;
+        }
+        List<String> lines = new ArrayList<>();
+        lines.add("preview structures of " + store.level.dimension().location() + ": " + store.builder.structures.summary());
+        store.builder.structures.leftOut().forEach((id, why) -> lines.add("  left out: " + id + ": " + why));
+        reply(c.getSource(), lines);
+        return 1;
+    }
+
+    private static int structureList(CommandContext<CommandSourceStack> c) {
+        CommandSourceStack src = c.getSource();
+        PreviewStore store = Previews.store(src.getLevel());
+        if (store == null || store.builder.structures == null) {
+            src.sendFailure(Component.literal("skimview: previews show no structures in this dimension"));
+            return 0;
+        }
+        int x = IntegerArgumentType.getInteger(c, "x");
+        int z = IntegerArgumentType.getInteger(c, "z");
+        int radius = IntegerArgumentType.getInteger(c, "radius");
+        MinecraftServer server = src.getServer();
+        Thread t = new Thread(() -> {
+            List<String> lines = new ArrayList<>();
+            try {
+                lines.addAll(StructureCompare.list(store, x, z, radius));
+            } catch (Throwable e) {
+                SkimView.LOGGER.error("skimview structures failed", e);
+                lines.add("structures failed: " + e);
+            }
+            server.execute(() -> reply(src, lines));
+        }, "skimview-structures");
+        t.setDaemon(true);
+        t.start();
+        return 1;
+    }
+
     private static com.mojang.brigadier.builder.RequiredArgumentBuilder<CommandSourceStack, Integer> area(
             com.mojang.brigadier.Command<CommandSourceStack> run) {
         return Commands.argument("x", IntegerArgumentType.integer())
@@ -450,12 +497,8 @@ public final class PreviewCommands {
         Object2IntOpenHashMap<String> gBigReal = new Object2IntOpenHashMap<>();
         List<Object[]> samples = new ArrayList<>();
         List<String> fSamples = new ArrayList<>();
-        List<String> citySamples = new ArrayList<>();
         int big = 0;
         int gBig = 0;
-        // end city blocks
-        int cityReal = 0, cityPrev = 0, cityMatch = 0, cityStateOnly = 0, cityMissing = 0, cityExtra = 0, cityOther = 0;
-        boolean cities = b.structures != null;
 
         for (int i = 0; i < n; i++) {
             PreviewChunk pc = pf.get(i).join();
@@ -524,42 +567,14 @@ public final class PreviewCommands {
                     }
                 }
             }
-            if (cities) {
-                for (int y = b.levelMinY; y < b.levelMinY + b.levelHeight; y++) {
-                    for (int x = 0; x < 16; x++) {
-                        for (int z = 0; z < 16; z++) {
-                            BlockState r = rc.getBlockState(new net.minecraft.core.BlockPos(bx + x, y, bz + z));
-                            BlockState p = block(b, pc, x, y, z);
-                            boolean ir = isCityBlock(r);
-                            boolean ip = isCityBlock(p);
-                            if (!ir && !ip) {
-                                continue;
-                            }
-                            cityReal += ir ? 1 : 0;
-                            cityPrev += ip ? 1 : 0;
-                            if (r != p && citySamples.size() < 8) {
-                                citySamples.add(String.format("(%d,%d,%d) real %s, preview %s", bx + x, y, bz + z, r, p));
-                            }
-                            if (r == p) {
-                                cityMatch++;
-                            } else if (ir && ip && r.getBlock() == p.getBlock()) {
-                                cityStateOnly++;
-                            } else if (ir && !ip) {
-                                cityMissing++;
-                            } else if (!ir) {
-                                cityExtra++;
-                            } else {
-                                cityOther++;
-                            }
-                        }
-                    }
-                }
-            }
         }
         if (veg != null) {
             List<PreviewChunk> withTrees = new ArrayList<>();
             vf.forEach(f -> withTrees.add(f.join()));
             lines.addAll(compareVegetation(b, withTrees, real));
+            if (b.structures != null) {
+                lines.addAll(StructureCompare.run(store, withTrees, real));
+            }
         }
         if (b.slices) {
             lines.add(String.format("vs whole noise height: sameHeight=%.2f%% within1=%.2f%% sameTopBlock=%.2f%% water %.1f%% diffs(full-preview)=%s",
@@ -573,20 +588,6 @@ public final class PreviewCommands {
                 pct(gSame, cols), pct(gNear, cols), gDiffs, gBig, top(gBigReal)));
         for (Object[] s : samples) {
             lines.add((String) s[1]);
-        }
-        if (cities) {
-            int x0 = chunks.get(0).x;
-            int z0 = chunks.get(0).z;
-            int x1 = chunks.get(n - 1).x;
-            int z1 = chunks.get(n - 1).z;
-            List<PreviewStructures.Found> found = b.structures.startsIn(Math.min(x0, x1), Math.min(z0, z1), Math.max(x0, x1), Math.max(z0, z1));
-            lines.add("structures reaching the area: " + found.size() + (found.isEmpty() ? "" : " " + found.stream()
-                    .map(f -> String.format("%s start chunk (%d,%d) block (%d,%d) pieces=%d ship=%s box=%s", f.id().getPath(), f.chunkX(), f.chunkZ(),
-                            f.chunkX() * 16 + 8, f.chunkZ() * 16 + 8, f.pieces(), f.ship(), f.box()))
-                    .collect(Collectors.joining("; "))));
-            lines.add(String.format("structure blocks (not air/end stone/chorus): real %d, preview %d, same %d, same block other state %d, missing %d, extra %d, other block %d",
-                    cityReal, cityPrev, cityMatch, cityStateOnly, cityMissing, cityExtra, cityOther));
-            lines.addAll(citySamples);
         }
         return lines;
     }
@@ -700,7 +701,7 @@ public final class PreviewCommands {
         return lines;
     }
 
-    private static double pct(int a, int n) {
+    static double pct(int a, int n) {
         return n == 0 ? 0.0 : 100.0 * a / n;
     }
 
@@ -709,7 +710,7 @@ public final class PreviewCommands {
                 .map(e -> e.getKey() + "=" + e.getIntValue()).collect(Collectors.joining(", "));
     }
 
-    private static String name(BlockState s) {
+    static String name(BlockState s) {
         return BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath();
     }
 
@@ -720,7 +721,7 @@ public final class PreviewCommands {
         return st.get(x + z * 16) + b.levelMinY - 1;
     }
 
-    private static BlockState block(PreviewBuilder b, PreviewChunk pc, int x, int y, int z) {
+    static BlockState block(PreviewBuilder b, PreviewChunk pc, int x, int y, int z) {
         if (y < b.levelMinY || y >= b.levelMinY + b.levelHeight) {
             return Blocks.AIR.defaultBlockState();
         }
@@ -741,9 +742,5 @@ public final class PreviewCommands {
                 || s.is(Blocks.MANGROVE_ROOTS) || s.is(Blocks.MOSS_CARPET) || s.is(Blocks.POINTED_DRIPSTONE) || s.is(Blocks.SWEET_BERRY_BUSH)
                 || s.is(Blocks.BIG_DRIPLEAF) || s.is(Blocks.BIG_DRIPLEAF_STEM) || s.is(Blocks.AZALEA) || s.is(Blocks.FLOWERING_AZALEA)
                 || s.is(Blocks.CHORUS_PLANT) || s.is(Blocks.CHORUS_FLOWER);
-    }
-
-    private static boolean isCityBlock(BlockState s) {
-        return !s.isAir() && !s.is(Blocks.END_STONE) && !s.is(Blocks.CHORUS_PLANT) && !s.is(Blocks.CHORUS_FLOWER);
     }
 }

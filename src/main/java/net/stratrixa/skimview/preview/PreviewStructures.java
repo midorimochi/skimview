@@ -1,59 +1,108 @@
 package net.stratrixa.skimview.preview;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
-import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.levelgen.GenerationStep;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.WorldGenerationContext;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
-import net.minecraft.world.level.levelgen.structure.TemplateStructurePiece;
+import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
+import net.minecraft.world.level.levelgen.structure.pieces.PiecesContainer;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
-import net.minecraft.world.level.levelgen.structure.templatesystem.BlockIgnoreProcessor;
-import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
-import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
+import net.minecraft.world.level.levelgen.structure.structures.EndCityStructure;
+import net.minecraft.world.level.levelgen.structure.structures.JigsawStructure;
+import net.minecraft.world.level.levelgen.structure.structures.StrongholdStructure;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
+import net.stratrixa.skimview.Features;
 import net.stratrixa.skimview.SkimView;
 
 /**
- * Structures placed into the preview terrain: the structure starts are made with the same arguments as
- * ChunkGenerator.tryGenerateStructure (references 0) and cached per start chunk; their template pieces are copied into
- * the preview sections block by block. Entities, data markers, block entity data and processors other than the
- * ignore-processors are left out.
+ * The structures of one dimension for its preview terrain, as real generation would make them: the same structure sets,
+ * the same pick among the entries of a set and the same {@link Structure#generate} arguments (ChunkGenerator.createStructures),
+ * cached per start chunk. {@link PreviewVegetation} places them with the features, step by step; {@link PreviewBuilder}
+ * shapes the ground around those that adapt the terrain.
+ *
+ * <p>The starts are our own: nothing here is read from or given to real chunks. Generating a start waits for nothing but
+ * other starts being made, and the server thread never generates or waits for one ({@link #references}).
  */
 public final class PreviewStructures {
     /** Held around EndCityPieces.startHouseTower (see EndCityPiecesMixin). */
     public static final Object END_CITY_LOCK = new Object();
     /** Same reach as ChunkGenerator.createReferences. */
     private static final int REACH = 8;
-    private static final int CACHE_LIMIT = 4096;
+    /** Start chunks remembered (most hold nothing). */
+    private static final int CACHE_LIMIT = 1 << 16;
+    /** Steps that nobody sees from above: structures of these steps are left out. */
+    private static final java.util.Set<GenerationStep.Decoration> HIDDEN_STEPS = java.util.EnumSet.of(
+            GenerationStep.Decoration.UNDERGROUND_STRUCTURES, GenerationStep.Decoration.STRONGHOLDS,
+            GenerationStep.Decoration.UNDERGROUND_ORES, GenerationStep.Decoration.UNDERGROUND_DECORATION);
+    /** A start this many blocks below the ground or the sea level still shows. */
+    private static final int NEAR_SURFACE = 6;
     private static final Map<Block, Optional<BlockEntityType<?>>> BE_TYPES = new ConcurrentHashMap<>();
 
-    private record Target(ResourceLocation id, Structure structure, StructurePlacement placement,
-                          ConcurrentHashMap<Long, CompletableFuture<StructureStart>> starts) {}
+    /** Structures that failed in a preview, by id: not tried again in this game session (any dimension). */
+    private static final Map<String, String> DISABLED = new ConcurrentHashMap<>();
+    // statistics (any thread)
+    static final AtomicLong MADE = new AtomicLong();
+    static final AtomicLong MADE_NANOS = new AtomicLong();
+    static final AtomicLong TRIED = new AtomicLong();
+    static final AtomicLong PLACED = new AtomicLong();
+    static final AtomicLong PLACED_NANOS = new AtomicLong();
+    /** Per structure id: tries, ns, longest ns. */
+    private static final Map<String, AtomicLong[]> COST = new ConcurrentHashMap<>();
+    private static final Object SLOWEST_LOCK = new Object();
+    private static long slowestNanos;
+    private static String slowest = "-";
+
+    /** What is known about one structure of the registry. {@code index} is its place among those of its step (part of the seed). */
+    record Info(Structure structure, String id, int step, int index, boolean modded, boolean visible) {}
+
+    private record Candidates(String id, StructurePlacement placement, List<StructureSet.StructureSelectionEntry> entries) {}
+
+    /** A start of ours. {@code shared}: its pieces do not change while they are placed, so several threads may place it. */
+    record Start(Info info, StructureStart start, boolean shared, boolean modded) {}
+
+    private static final class Slot extends CompletableFuture<List<Start>> {}
+
+    private static final Slot NOTHING = new Slot();
+
+    static {
+        NOTHING.complete(List.of());
+    }
 
     private final ServerLevel level;
     private final NoiseBasedChunkGenerator gen;
@@ -61,148 +110,528 @@ public final class PreviewStructures {
     private final RandomState random;
     private final StructureTemplateManager templates;
     private final RegistryAccess access;
-    private final long seed;
     private final LevelHeightAccessor height;
-    private final List<Target> targets;
-    @Nullable
-    private final StructureTemplate endCityShip;
+    private final Map<Structure, Info> infos;
+    private final List<Candidates> sets;
+    /** Why a structure of this dimension is not shown, by id. */
+    private final Map<String, String> leftOut;
+    private final ConcurrentHashMap<Long, Slot> starts = new ConcurrentHashMap<>();
 
-    private PreviewStructures(ServerLevel level, NoiseBasedChunkGenerator gen, List<Target> targets) {
+    private PreviewStructures(ServerLevel level, NoiseBasedChunkGenerator gen, Map<Structure, Info> infos, List<Candidates> sets,
+                              Map<String, String> leftOut) {
         this.level = level;
         this.gen = gen;
         this.state = level.getChunkSource().getGeneratorState();
         this.random = level.getChunkSource().randomState();
         this.templates = level.getStructureManager();
         this.access = level.registryAccess();
-        this.seed = level.getSeed();
         this.height = LevelHeightAccessor.create(level.getMinBuildHeight(), level.getHeight());
-        this.targets = targets;
-        this.endCityShip = templates.get(ResourceLocation.withDefaultNamespace("end_city/ship")).orElse(null);
+        this.infos = infos;
+        this.sets = sets;
+        this.leftOut = leftOut;
     }
 
-    /** Server thread. null when none of the structures is placed in this dimension. */
+    /** Server thread. Null when no structure can be shown in this dimension. */
     @Nullable
-    static PreviewStructures create(ServerLevel level, NoiseBasedChunkGenerator gen, List<? extends String> ids) {
-        if (ids.isEmpty()) {
+    static PreviewStructures create(ServerLevel level, NoiseBasedChunkGenerator gen) {
+        if (!level.getServer().getWorldData().worldGenOptions().generateStructures()) {
             return null;
         }
         ChunkGeneratorStructureState st = level.getChunkSource().getGeneratorState();
         st.ensureStructuresGenerated();
-        var registry = level.registryAccess().registryOrThrow(Registries.STRUCTURE);
-        List<Target> targets = new ArrayList<>();
-        for (String s : ids) {
-            ResourceLocation id = ResourceLocation.tryParse(s);
-            if (id == null) {
-                continue;
-            }
-            Optional<Holder.Reference<Structure>> holder = registry.getHolder(ResourceKey.create(Registries.STRUCTURE, id));
-            if (holder.isEmpty()) {
-                continue;
-            }
-            for (Holder<StructureSet> set : st.possibleStructureSets()) {
-                List<StructureSet.StructureSelectionEntry> entries = set.value().structures();
-                boolean contains = false;
-                for (StructureSet.StructureSelectionEntry e : entries) {
-                    contains |= e.structure().value() == holder.get().value();
-                }
-                if (!contains) {
+        Registry<Structure> registry = level.registryAccess().registryOrThrow(Registries.STRUCTURE);
+        // the index within the step as ChunkGenerator.applyBiomeDecoration counts it
+        Map<Structure, Info> infos = new IdentityHashMap<>();
+        Map<GenerationStep.Decoration, Integer> count = new EnumMap<>(GenerationStep.Decoration.class);
+        for (Structure s : registry) {
+            GenerationStep.Decoration step = s.step();
+            int index = count.merge(step, 1, Integer::sum) - 1;
+            infos.put(s, new Info(s, String.valueOf(registry.getKey(s)), step.ordinal(), index, !FeatureLock.isVanilla(s.getClass()),
+                    !HIDDEN_STEPS.contains(step) || atSurface(s, gen, level)));
+        }
+        List<Candidates> sets = new ArrayList<>();
+        Map<String, String> leftOut = new java.util.concurrent.ConcurrentSkipListMap<>();
+        for (Holder<StructureSet> set : st.possibleStructureSets()) {
+            List<StructureSet.StructureSelectionEntry> entries = set.value().structures();
+            String name = set.unwrapKey().map(k -> k.location().toString()).orElse("?");
+            String whole = null;
+            boolean any = false;
+            for (StructureSet.StructureSelectionEntry e : entries) {
+                Info i = infos.get(e.structure().value());
+                if (i == null) {
+                    whole = "a structure of the set " + name + " is not registered";
                     continue;
                 }
-                if (entries.size() != 1) {
-                    // The pick among several structures would need the others generated too.
-                    SkimView.LOGGER.warn("skimview: preview structure {} shares its structure set with others; not placed", id);
+                // the pick among the entries needs each of them made, so one of these takes its whole set with it
+                if (i.structure instanceof StrongholdStructure) {
+                    whole = "the layout of a stronghold uses static state shared with real generation";
+                } else if (i.structure instanceof EndCityStructure && !Features.endCityLock()) {
+                    whole = "EndCityPieces could not be locked";
+                } else if (i.modded && !Features.structureLock()) {
+                    whole = "modded structure code cannot be kept apart from real generation (missing hook)";
+                }
+                any |= i.visible;
+            }
+            for (StructureSet.StructureSelectionEntry e : entries) {
+                Info i = infos.get(e.structure().value());
+                if (i != null && !i.visible) {
+                    leftOut.put(i.id, "underground (step " + i.structure.step().getName() + ")");
+                } else if (i != null && whole != null) {
+                    leftOut.put(i.id, whole);
+                }
+            }
+            if (whole == null && any) {
+                sets.add(new Candidates(name, set.value().placement(), entries));
+            }
+        }
+        return sets.isEmpty() ? null : new PreviewStructures(level, gen, infos, sets, leftOut);
+    }
+
+    /**
+     * Some packs give structures an underground step though they stand on the surface (villages on the sea). A jigsaw
+     * structure tells where it starts: near the ground or the sea level counts as visible.
+     */
+    private static boolean atSurface(Structure s, NoiseBasedChunkGenerator gen, ServerLevel level) {
+        if (!(s instanceof JigsawStructure j)) {
+            return false;
+        }
+        WorldGenerationContext context = new WorldGenerationContext(gen, level);
+        WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(0L));
+        int lowest = Integer.MAX_VALUE;
+        for (int n = 0; n < 8; n++) {
+            lowest = Math.min(lowest, j.startHeight.sample(r, context));
+        }
+        return lowest >= (j.projectStartToHeightmap.isPresent() ? 0 : gen.getSeaLevel()) - NEAR_SURFACE;
+    }
+
+    // ---------------------------------------------------------------- starts
+
+    /**
+     * The starts that reach into the chunk, in the order they are placed (as ChunkGenerator.createReferences finds them).
+     * Workers make the missing ones. The server thread gets those that are ready and never waits.
+     */
+    References references(ChunkPos pos) {
+        boolean wait = !level.getServer().isSameThread();
+        List<Slot> busy = null;
+        Found out = new Found(pos);
+        for (int cx = pos.x - REACH; cx <= pos.x + REACH; cx++) {
+            for (int cz = pos.z - REACH; cz <= pos.z + REACH; cz++) {
+                Slot s = wait ? slot(cx, cz) : starts.get(ChunkPos.asLong(cx, cz));
+                if (s == NOTHING || s == null) {
                     continue;
                 }
-                targets.add(new Target(id, holder.get().value(), set.value().placement(), new ConcurrentHashMap<>()));
+                if (!s.isDone()) {
+                    if (wait) {
+                        busy = busy == null ? new ArrayList<>() : busy;
+                        busy.add(s);
+                    }
+                    continue;
+                }
+                out.look(s.join());
             }
         }
-        return targets.isEmpty() ? null : new PreviewStructures(level, gen, targets);
+        if (busy != null) {
+            // being made by another thread right now
+            for (Slot s : busy) {
+                out.look(s.join());
+            }
+        }
+        if (out.list == null) {
+            return out.near ? References.NEAR : References.NONE;
+        }
+        out.list.sort(Comparator.comparingInt((Start s) -> s.info.step).thenComparingInt(s -> s.info.index)
+                .thenComparingLong(s -> s.start.getChunkPos().toLong()));
+        return new References(out.list, true);
     }
 
-    /** Copies every piece of the targets that reaches into the chunk. Any thread. */
-    void place(ChunkPos pos, LevelChunkSection[] sections, int minY, List<PreviewBuilder.BlockEntityAt> out) {
-        BoundingBox box = new BoundingBox(pos.getMinBlockX(), minY, pos.getMinBlockZ(), pos.getMaxBlockX(),
-                minY + sections.length * 16 - 1, pos.getMaxBlockZ());
-        for (Target t : targets) {
-            for (int cx = pos.x - REACH; cx <= pos.x + REACH; cx++) {
-                for (int cz = pos.z - REACH; cz <= pos.z + REACH; cz++) {
-                    if (!t.placement().isStructureChunk(state, cx, cz)) {
-                        continue;
-                    }
-                    StructureStart start = startAt(t, cx, cz);
-                    if (!start.isValid() || !start.getBoundingBox().intersects(box)) {
-                        continue;
-                    }
-                    for (StructurePiece piece : start.getPieces()) {
-                        if (piece instanceof TemplateStructurePiece tp && piece.getBoundingBox().intersects(box)) {
-                            placeTemplate(tp, box, sections, minY, out);
-                        }
-                    }
+    /** @param near a piece that stands on the ground by itself may ask for the ground of this chunk (a wreck, a ruin) */
+    record References(List<Start> starts, boolean near) {
+        static final References NONE = new References(List.of(), false);
+        static final References NEAR = new References(List.of(), true);
+    }
+
+    private static final class Found {
+        private final int minX;
+        private final int minZ;
+        private List<Start> list;
+        private boolean near;
+
+        Found(ChunkPos pos) {
+            minX = pos.getMinBlockX();
+            minZ = pos.getMinBlockZ();
+        }
+
+        void look(List<Start> starts) {
+            for (Start s : starts) {
+                if (!s.info.visible || DISABLED.containsKey(s.info.id)) {
+                    continue;
+                }
+                BoundingBox box = s.start.getBoundingBox();
+                if (box.intersects(minX, minZ, minX + 15, minZ + 15)) {
+                    list = list == null ? new ArrayList<>(2) : list;
+                    list.add(s);
+                } else if (!s.shared) {
+                    near |= box.intersects(minX - 32, minZ - 32, minX + 47, minZ + 47);
                 }
             }
         }
     }
 
-    /** The cached start of a structure at a start chunk (INVALID if none). Waits if another thread is making it. */
-    private StructureStart startAt(Target t, int cx, int cz) {
-        long key = ChunkPos.asLong(cx, cz);
-        CompletableFuture<StructureStart> f = t.starts().get(key);
-        if (f != null) {
-            return f.join();
+    /** True if every start around the chunk has been made. */
+    boolean ready(ChunkPos pos) {
+        for (int cx = pos.x - REACH; cx <= pos.x + REACH; cx++) {
+            for (int cz = pos.z - REACH; cz <= pos.z + REACH; cz++) {
+                Slot s = starts.get(ChunkPos.asLong(cx, cz));
+                if (s == null || !s.isDone()) {
+                    return false;
+                }
+            }
         }
-        if (t.starts().size() > CACHE_LIMIT) {
-            t.starts().clear();
+        return true;
+    }
+
+    /** The slot of a start chunk, filled by this thread if no other has it. */
+    private Slot slot(int cx, int cz) {
+        Long key = ChunkPos.asLong(cx, cz);
+        Slot s = starts.get(key);
+        if (s != null) {
+            return s;
         }
-        CompletableFuture<StructureStart> mine = new CompletableFuture<>();
-        f = t.starts().putIfAbsent(key, mine);
-        if (f != null) {
-            return f.join();
+        if (starts.size() > CACHE_LIMIT) {
+            starts.clear();
         }
-        StructureStart s;
+        List<Candidates> here = null;
+        for (Candidates c : sets) {
+            if (c.placement.isStructureChunk(state, cx, cz)) {
+                here = here == null ? new ArrayList<>(2) : here;
+                here.add(c);
+            }
+        }
+        if (here == null) {
+            starts.put(key, NOTHING);
+            return NOTHING;
+        }
+        Slot mine = new Slot();
+        s = starts.putIfAbsent(key, mine);
+        if (s != null) {
+            return s;
+        }
+        List<Start> made = new ArrayList<>(1);
         try {
-            Structure structure = t.structure();
-            s = structure.generate(access, gen, gen.getBiomeSource(), random, templates, seed, new ChunkPos(cx, cz), 0, height,
-                    structure.biomes()::contains);
-        } catch (Throwable e) {
-            Previews.logOnce("making a preview structure (" + t.id() + ") failed", e);
-            s = StructureStart.INVALID_START;
+            ChunkPos pos = new ChunkPos(cx, cz);
+            for (Candidates c : here) {
+                if (c.entries.stream().anyMatch(e -> made.stream().anyMatch(m -> m.info.structure == e.structure().value()))) {
+                    continue; // as createStructures: another set already put one of them here
+                }
+                Start start = pick(c, pos);
+                if (start != null) {
+                    made.add(start);
+                }
+            }
+        } catch (Throwable t) {
+            Previews.logOnce("finding the preview structures of a chunk failed", t);
+        } finally {
+            if (made.isEmpty()) {
+                starts.replace(key, mine, NOTHING);
+            }
+            mine.complete(made.isEmpty() ? List.of() : List.copyOf(made));
         }
-        mine.complete(s);
-        return s;
+        return mine;
     }
 
-    /** StructureTemplate.placeInWorld for the blocks only, clipped to the chunk. */
-    private static void placeTemplate(TemplateStructurePiece tp, BoundingBox box, LevelChunkSection[] sections, int minY,
-                                      List<PreviewBuilder.BlockEntityAt> out) {
-        StructureTemplate template = tp.template();
-        StructurePlaceSettings ps = tp.placeSettings();
-        BlockPos origin = tp.templatePosition();
-        if (template.palettes.isEmpty()) {
+    /** The pick of ChunkGenerator.createStructures: by weight, and the next one if a structure does not fit there. */
+    @Nullable
+    private Start pick(Candidates c, ChunkPos pos) {
+        if (c.entries.size() == 1) {
+            return generate(infos.get(c.entries.getFirst().structure().value()), pos).start;
+        }
+        List<StructureSet.StructureSelectionEntry> left = new ArrayList<>(c.entries);
+        WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(0L));
+        r.setLargeFeatureSeed(state.getLevelSeed(), pos.x, pos.z);
+        int total = 0;
+        for (StructureSet.StructureSelectionEntry e : left) {
+            total += e.weight();
+        }
+        while (!left.isEmpty()) {
+            int j = r.nextInt(total);
+            int k = 0;
+            for (StructureSet.StructureSelectionEntry e : left) {
+                j -= e.weight();
+                if (j < 0) {
+                    break;
+                }
+                k++;
+            }
+            StructureSet.StructureSelectionEntry e = left.get(k);
+            Made m = generate(infos.get(e.structure().value()), pos);
+            if (m.start != null || m.unknown) {
+                return m.start; // one that failed here may well be the real one: then nothing is shown rather than another
+            }
+            left.remove(k);
+            total -= e.weight();
+        }
+        return null;
+    }
+
+    /** @param unknown it could not be found out whether the structure is here */
+    private record Made(@Nullable Start start, boolean unknown) {
+        static final Made NONE = new Made(null, false);
+        static final Made UNKNOWN = new Made(null, true);
+    }
+
+    private Made generate(Info i, ChunkPos pos) {
+        if (DISABLED.containsKey(i.id)) {
+            return Made.UNKNOWN;
+        }
+        long t0 = System.nanoTime();
+        StructureStart s;
+        if (i.modded) {
+            FeatureLock.LOCK.writeLock().lock();
+        }
+        FeatureLock.enter();
+        try {
+            // the arguments of ChunkGenerator.tryGenerateStructure for a chunk without a start
+            s = i.structure.generate(access, gen, gen.getBiomeSource(), random, templates, state.getLevelSeed(), pos, 0, height,
+                    i.structure.biomes()::contains);
+            if (s.isValid()) {
+                s.getBoundingBox(); // computed once and kept: before other threads see the start
+            }
+        } catch (Exception | LinkageError | StackOverflowError | AssertionError t) {
+            disable(i.id, "made", t);
+            return Made.UNKNOWN;
+        } finally {
+            FeatureLock.exit();
+            if (i.modded) {
+                FeatureLock.LOCK.writeLock().unlock();
+            }
+            long ns = System.nanoTime() - t0;
+            TRIED.incrementAndGet();
+            MADE_NANOS.addAndGet(ns);
+            noteSlow(ns, i.id + " at " + pos);
+            AtomicLong[] cost = COST.computeIfAbsent(i.id, k -> new AtomicLong[] {new AtomicLong(), new AtomicLong(), new AtomicLong()});
+            cost[0].incrementAndGet();
+            cost[1].addAndGet(ns);
+            cost[2].accumulateAndGet(ns, Math::max);
+        }
+        if (!s.isValid()) {
+            return Made.NONE;
+        }
+        MADE.incrementAndGet();
+        boolean shared = true;
+        for (StructurePiece p : s.getPieces()) {
+            shared &= p.getClass() == PoolElementStructurePiece.class;
+        }
+        boolean modded = i.modded || FeatureLock.moddedPieces(s);
+        if (modded && !Features.structureLock()) {
+            leftOut.put(i.id, "modded pieces cannot be kept apart from real generation (missing hook)");
+            return Made.UNKNOWN;
+        }
+        return new Made(new Start(i, s, shared, modded), false);
+    }
+
+    // ---------------------------------------------------------------- ground
+
+    /** What the ground around structures needs: the density term of real generation and the heights it must cover. */
+    record Ground(net.minecraft.world.level.levelgen.Beardifier beard, int lowest, int highest) {}
+
+    /** Null if no structure changes the ground of this chunk (nearly all chunks). */
+    @Nullable
+    Ground ground(ChunkPos pos, List<Start> refs) {
+        int lo = Integer.MAX_VALUE;
+        int hi = Integer.MIN_VALUE;
+        for (Start s : refs) {
+            if (s.info.structure.terrainAdaptation() == TerrainAdjustment.NONE) {
+                continue;
+            }
+            for (StructurePiece p : s.start.getPieces()) {
+                if (p.isCloseToChunk(pos, 12)) {
+                    int y = p.getBoundingBox().minY() + (p instanceof PoolElementStructurePiece pe ? pe.getGroundLevelDelta() : 0);
+                    lo = Math.min(lo, y);
+                    hi = Math.max(hi, y);
+                }
+            }
+        }
+        return hi == Integer.MIN_VALUE ? null
+                : new Ground(net.minecraft.world.level.levelgen.Beardifier.forStructuresInChunk(manager(pos, refs), pos), lo, hi);
+    }
+
+    /** What structure code may ask about structures: only ours, in this chunk. Never the level. */
+    StructureManager manager(ChunkPos pos, List<Start> refs) {
+        return new View(level, pos, refs);
+    }
+
+    private static final class View extends StructureManager {
+        private final ChunkPos pos;
+        private final List<Start> refs;
+
+        View(ServerLevel level, ChunkPos pos, List<Start> refs) {
+            super(level, level.getServer().getWorldData().worldGenOptions(), null);
+            this.pos = pos;
+            this.refs = refs;
+        }
+
+        @Override
+        public List<StructureStart> startsForStructure(ChunkPos at, Predicate<Structure> test) {
+            return at.equals(pos) ? refs.stream().filter(s -> test.test(s.info.structure)).map(Start::start).toList() : List.of();
+        }
+
+        @Override
+        public List<StructureStart> startsForStructure(SectionPos at, Structure structure) {
+            return startsForStructure(at.chunk(), s -> s == structure);
+        }
+
+        @Override
+        public boolean hasAnyStructureAt(BlockPos at) {
+            return !startsForStructure(new ChunkPos(at), s -> true).isEmpty();
+        }
+
+        @Override
+        public StructureManager forWorldGenRegion(net.minecraft.server.level.WorldGenRegion region) {
+            return this;
+        }
+    }
+
+    // ---------------------------------------------------------------- placing
+
+    /**
+     * StructureStart.placeInChunk into a preview. A structure whose code fails is taken back and left out from then on.
+     * Mobs need the real level, which a preview does not give: a vanilla piece ends there (it makes its mobs last).
+     */
+    void place(Start s, FeatureRegion region, StructureManager manager, WorldgenRandom random, ChunkPos pos) {
+        if (DISABLED.containsKey(s.info.id)) {
             return;
         }
-        boolean skipAir = ps.getProcessors().contains(BlockIgnoreProcessor.STRUCTURE_AND_AIR)
-                || ps.getProcessors().contains(BlockIgnoreProcessor.AIR);
-        List<StructureTemplate.StructureBlockInfo> blocks = ps.getRandomPalette(template.palettes, origin).blocks();
-        for (StructureTemplate.StructureBlockInfo info : blocks) {
-            BlockState state = info.state();
-            if (state.is(Blocks.STRUCTURE_BLOCK) || state.is(Blocks.STRUCTURE_VOID) || state.is(Blocks.JIGSAW)
-                    || (skipAir && state.isAir())) {
+        long t0 = System.nanoTime();
+        int mark = region.mark();
+        if (s.modded) {
+            FeatureLock.LOCK.writeLock().lock();
+        }
+        FeatureLock.enter();
+        region.structures(true);
+        try {
+            if (s.shared) {
+                placeInChunk(s, region, manager, random, pos);
+            } else {
+                // template and code-built pieces move themselves to the ground when they are placed
+                synchronized (s.start) {
+                    placeInChunk(s, region, manager, random, pos);
+                }
+            }
+            region.settleShapes();
+        } catch (Exception | LinkageError | StackOverflowError | AssertionError t) {
+            region.rollback(mark);
+            disable(s.info.id, "placed", t);
+        } finally {
+            region.structures(false);
+            FeatureLock.exit();
+            if (s.modded) {
+                FeatureLock.LOCK.writeLock().unlock();
+            }
+            PLACED.incrementAndGet();
+            PLACED_NANOS.addAndGet(System.nanoTime() - t0);
+        }
+    }
+
+    private void placeInChunk(Start s, FeatureRegion region, StructureManager manager, WorldgenRandom random, ChunkPos pos) {
+        List<StructurePiece> pieces = s.start.getPieces();
+        BoundingBox first = pieces.getFirst().getBoundingBox();
+        BlockPos center = first.getCenter();
+        BlockPos pivot = new BlockPos(center.getX(), first.minY(), center.getZ());
+        for (StructurePiece p : pieces) {
+            BoundingBox box = writable(pos);
+            if (!p.getBoundingBox().intersects(box)) {
                 continue;
             }
-            BlockPos p = StructureTemplate.calculateRelativePosition(ps, info.pos()).offset(origin);
-            if (!box.isInside(p)) {
-                continue;
-            }
-            BlockState placed = state.mirror(ps.getMirror()).rotate(ps.getRotation());
-            int si = (p.getY() - minY) >> 4;
-            sections[si].setBlockState(p.getX() & 15, p.getY() & 15, p.getZ() & 15, placed, false);
-            if (placed.hasBlockEntity()) {
-                BlockEntityType<?> type = blockEntityType(placed);
-                if (type != null) {
-                    out.add(new PreviewBuilder.BlockEntityAt(p.getX(), p.getY(), p.getZ(), type));
+            try {
+                p.postProcess(region, manager, gen, random, box, pos, pivot);
+            } catch (FeatureRegion.NoLevel e) {
+                if (!FeatureLock.isVanilla(p.getClass())) {
+                    throw e;
                 }
             }
         }
+        s.info.structure.afterPlace(region, manager, gen, random, writable(pos), pos, new PiecesContainer(pieces));
+    }
+
+    /** ChunkGenerator.getWritableArea */
+    private BoundingBox writable(ChunkPos pos) {
+        return new BoundingBox(pos.getMinBlockX(), level.getMinBuildHeight() + 1, pos.getMinBlockZ(), pos.getMaxBlockX(),
+                level.getMaxBuildHeight() - 1, pos.getMaxBlockZ());
+    }
+
+    // ---------------------------------------------------------------- bookkeeping
+
+    private static void disable(String id, String what, Throwable t) {
+        if (DISABLED.putIfAbsent(id, t.toString()) == null) {
+            SkimView.LOGGER.warn("skimview: the structure {} cannot be {} for preview terrain and is left out of it from now on"
+                    + " (real terrain is not affected)", id, what, t);
+        }
+    }
+
+    private static void noteSlow(long ns, String what) {
+        if (ns > slowestNanos) {
+            synchronized (SLOWEST_LOCK) {
+                if (ns > slowestNanos) {
+                    slowestNanos = ns;
+                    slowest = what;
+                }
+            }
+        }
+    }
+
+    void clear() {
+        starts.clear();
+    }
+
+    /** Another world may have other structures under the same names. */
+    static void forgetDisabled() {
+        DISABLED.clear();
+    }
+
+    static void resetStats() {
+        MADE.set(0);
+        MADE_NANOS.set(0);
+        TRIED.set(0);
+        PLACED.set(0);
+        PLACED_NANOS.set(0);
+        COST.clear();
+        synchronized (SLOWEST_LOCK) {
+            slowestNanos = 0;
+            slowest = "-";
+        }
+    }
+
+    /** The most expensive structures to find, since the last reset. */
+    static String costs() {
+        return COST.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue()[1].get(), a.getValue()[1].get())).limit(12)
+                .map(e -> String.format("%s %.0f ms in %d tries (longest %.0f)", e.getKey(), e.getValue()[1].get() / 1e6, e.getValue()[0].get(),
+                        e.getValue()[2].get() / 1e6)).collect(java.util.stream.Collectors.joining(", "));
+    }
+
+    static String statusLine() {
+        long tried = TRIED.get();
+        long placed = PLACED.get();
+        return String.format("preview structures on: %d found in %d tries (avg %.1f ms, longest %.1f ms %s), placed into chunks %d times (avg %.2f ms),"
+                        + " failed and left out %d%s", MADE.get(), tried, tried == 0 ? 0.0 : MADE_NANOS.get() / 1e6 / tried, slowestNanos / 1e6, slowest,
+                placed, placed == 0 ? 0.0 : PLACED_NANOS.get() / 1e6 / placed, DISABLED.size(), DISABLED.isEmpty() ? "" : " " + new TreeMap<>(DISABLED).keySet());
+    }
+
+    /** For the log and the structures command: what is shown and what is not, with the reason. */
+    String summary() {
+        long shown = sets.stream().flatMap(c -> c.entries.stream()).map(e -> e.structure().value()).distinct()
+                .filter(s -> infos.get(s).visible).count();
+        return shown + " structures of " + sets.size() + " sets, left out " + leftOut.size();
+    }
+
+    Map<String, String> leftOut() {
+        Map<String, String> m = new TreeMap<>(leftOut);
+        DISABLED.forEach((id, why) -> m.put(id, "failed: " + why));
+        return m;
+    }
+
+    @Nullable
+    Info info(Structure s) {
+        return infos.get(s);
     }
 
     @Nullable
@@ -217,31 +646,15 @@ public final class PreviewStructures {
         }).orElse(null);
     }
 
-    // ---------------------------------------------------------------- for compare
-
-    /** A structure start found by placement: start chunk, pieces, bounding box, and whether it has an end city ship. */
-    public record Found(ResourceLocation id, int chunkX, int chunkZ, int pieces, BoundingBox box, boolean ship) {}
-
-    /** Every valid start whose bounding box reaches into the chunk rectangle. */
-    List<Found> startsIn(int x0, int z0, int x1, int z1) {
-        List<Found> list = new ArrayList<>();
-        BoundingBox area = new BoundingBox(x0 << 4, height.getMinBuildHeight(), z0 << 4, (x1 << 4) + 15, height.getMaxBuildHeight() - 1,
-                (z1 << 4) + 15);
-        for (Target t : targets) {
-            for (int cx = x0 - REACH; cx <= x1 + REACH; cx++) {
-                for (int cz = z0 - REACH; cz <= z1 + REACH; cz++) {
-                    if (!t.placement().isStructureChunk(state, cx, cz)) {
-                        continue;
+    /** For the commands: every start in a rectangle of start chunks. Not on the server thread. */
+    List<Start> startsIn(int x0, int z0, int x1, int z1) {
+        List<Start> list = new ArrayList<>();
+        for (int cx = x0; cx <= x1; cx++) {
+            for (int cz = z0; cz <= z1; cz++) {
+                for (Start s : slot(cx, cz).join()) {
+                    if (s.info.visible) {
+                        list.add(s);
                     }
-                    StructureStart s = startAt(t, cx, cz);
-                    if (!s.isValid() || !s.getBoundingBox().intersects(area)) {
-                        continue;
-                    }
-                    boolean ship = false;
-                    for (StructurePiece p : s.getPieces()) {
-                        ship |= p instanceof TemplateStructurePiece tp && endCityShip != null && tp.template() == endCityShip;
-                    }
-                    list.add(new Found(t.id(), cx, cz, s.getPieces().size(), s.getBoundingBox(), ship));
                 }
             }
         }
