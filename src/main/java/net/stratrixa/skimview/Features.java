@@ -19,7 +19,7 @@ import org.objectweb.asm.tree.MethodNode;
  * log line; the game never stops because of it.
  */
 public final class Features {
-    /** Mods that replace the vanilla chunk system: holders, tickets and unloading no longer work the way our hooks expect. */
+    /** Mods that replace the vanilla chunk system: loading, tickets and unloading are theirs. */
     private static final List<String> CHUNK_SYSTEM_MODS = List.of("c2me", "c2me_rewrites_chunk_system");
 
     private static final String LEVEL = "net.minecraft.world.level.Level";
@@ -44,6 +44,8 @@ public final class Features {
     public static volatile boolean guardAtHead;
     /** ChunkOpt remembers "nothing saved at this chunk position" for all dimensions together when ChunkStorage.read finds nothing. */
     private static volatile boolean readAroundChunkStorage;
+    /** Another mod's chunk system is in place (chunkSystemMod() at the first server start). */
+    private static volatile boolean foreignChunkSystem;
 
     private Features() {}
 
@@ -79,7 +81,12 @@ public final class Features {
 
     /** Stand-in chunks are on: their hooks are all in place and the config says so. */
     public static boolean standIn() {
-        return standIns && Config.STAND_IN.get();
+        return standIns && Config.STAND_IN.get() && (!foreignChunkSystem || ChunkSystemCheck.passed());
+    }
+
+    /** Another mod's chunk system is in place: chunks change their status on other threads, and unloading is not vanilla's. */
+    public static boolean foreignChunkSystem() {
+        return foreignChunkSystem;
     }
 
     public static boolean standInAvailable() {
@@ -148,9 +155,15 @@ public final class Features {
         NODES.clear();
 
         String system = chunkSystemMod();
+        foreignChunkSystem = system != null;
         if (system != null) {
-            SkimView.LOGGER.warn("skimview: {} replaces the vanilla chunk system. SkimView only sends saved and preview terrain ahead;"
-                    + " the narrower load radius and the stand-in chunks are off.", system);
+            if (standIns) {
+                SkimView.LOGGER.info("skimview: {} replaces the vanilla chunk system. The load radius is left to it; stand-in chunks are used once"
+                        + " its chunks have been seen to load as expected.", system);
+            } else {
+                SkimView.LOGGER.warn("skimview: {} replaces the vanilla chunk system, and code the stand-in chunks need was changed (missing: {})."
+                        + " SkimView only sends saved and preview terrain ahead.", system, missStandIn);
+            }
         } else {
             if (!loadRadius) {
                 SkimView.LOGGER.warn("skimview: another mod changed the player ticket code (missing: {}). The narrower load radius while flying is off.",

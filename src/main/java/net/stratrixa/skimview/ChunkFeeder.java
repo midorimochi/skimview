@@ -524,6 +524,7 @@ final class ChunkFeeder {
      */
     private void fastTravelTick(int tick, boolean behind) {
         FastTravel.registerLevels(server);
+        ChunkSystemCheck.tick();
         StandIns.beginTick();
         boolean fastTravel = Config.FAST_TRAVEL.get();
         // without the ticket hooks players still count as fast (what they are sent), only the load radius stays vanilla's

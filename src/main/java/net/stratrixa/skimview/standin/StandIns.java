@@ -20,6 +20,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkMap;
+import net.minecraft.server.level.ChunkResult;
 import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
@@ -32,6 +33,7 @@ import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.neoforged.fml.ModList;
+import net.stratrixa.skimview.ChunkSystemCheck;
 import net.stratrixa.skimview.Config;
 import net.stratrixa.skimview.Features;
 import net.stratrixa.skimview.SkimView;
@@ -554,7 +556,9 @@ public final class StandIns {
             StandInStore store = store(level);
             LongOpenHashSet wantedHere = wanted.computeIfAbsent(store, k -> new LongOpenHashSet());
             ChunkPos c = p.chunkPosition();
-            int pr = Math.min(Config.ZONE_RADIUS.get(), Math.max(3, activeRadius.getInt(i) + 3));
+            // a foreign chunk system loads what it can keep up with, whatever the radius of the tickets says
+            int pr = Features.foreignChunkSystem() ? Math.min(Config.ZONE_RADIUS.get(), 3)
+                    : Math.min(Config.ZONE_RADIUS.get(), Math.max(3, activeRadius.getInt(i) + 3));
             double svx = activeVx.getDouble(i);
             double svz = activeVz.getDouble(i);
             double vx = svx * 1.5;
@@ -927,10 +931,7 @@ public final class StandIns {
      */
     @Nullable
     private static StandInChunk exactIfReady(ServerLevel level, StandInStore s, long key) {
-        StandInChunk c = s.getIfReady(key);
-        if (c == null) {
-            c = fromLive(level, s, key);
-        }
+        StandInChunk c = readyOrLive(level, s, key);
         if (c == null) {
             // behind the stand-ins around the players (their scores are squared distances within the zone)
             if (!s.knownUngenerated(key) && s.prefetch(key, BuildPool.CLASS_STAND_IN, 1e6, Config.STAND_IN_CACHE_CHUNKS.get())) {
@@ -1147,7 +1148,7 @@ public final class StandIns {
             }
             long t0 = System.nanoTime();
             // Does not go through getChunk, so no stand-in is handed out here.
-            cache.getChunkFuture(x, z, ChunkStatus.FULL, true);
+            waitForReal(cache, x, z);
             long ns = System.nanoTime() - t0;
             setBlockWaits++;
             setBlockNanos += ns;
@@ -1156,6 +1157,27 @@ public final class StandIns {
             throw d;
         } catch (Throwable t) {
             logOnce("loading the real chunk before a block change failed", t);
+        }
+    }
+
+    /**
+     * Loads the real chunk and waits for it. While the server thread waits it runs other chunks' tasks; those are not part of
+     * the scopes that are open here. With a foreign chunk system they must not see them: a ReplayDefer thrown inside such a
+     * task would make it take that chunk for broken.
+     */
+    private static CompletableFuture<ChunkResult<ChunkAccess>> waitForReal(ServerChunkCache cache, int x, int z) {
+        if (!Features.foreignChunkSystem()) {
+            return cache.getChunkFuture(x, z, ChunkStatus.FULL, true);
+        }
+        int replay = replayDepth;
+        int physics = physicsReadDepth;
+        replayDepth = 0;
+        physicsReadDepth = 0;
+        try {
+            return cache.getChunkFuture(x, z, ChunkStatus.FULL, true);
+        } finally {
+            replayDepth = replay;
+            physicsReadDepth = physics;
         }
     }
 
@@ -1173,7 +1195,7 @@ public final class StandIns {
             }
             long t0 = System.nanoTime();
             // Does not go through getChunk, so no stand-in is handed out here.
-            ChunkAccess c = level.getChunkSource().getChunkFuture(pos.x, pos.z, ChunkStatus.FULL, true).join().orElse(null);
+            ChunkAccess c = waitForReal(level.getChunkSource(), pos.x, pos.z).join().orElse(null);
             long ns = System.nanoTime() - t0;
             setBlockWaits++;
             setBlockNanos += ns;
@@ -1187,6 +1209,7 @@ public final class StandIns {
 
     /** ChunkMap.onFullChunkStatusChange is about to tell its listeners {@code status}. Server thread. */
     public static FullChunkStatus onStatusChange(ChunkMap map, ServerLevel level, ChunkPos pos, FullChunkStatus status) {
+        ChunkSystemCheck.onStatus(level, pos, status);
         if (server == null || !server.isSameThread()) {
             return status;
         }
@@ -1464,10 +1487,7 @@ public final class StandIns {
         if (s == null || useReal(level.getChunkSource().chunkMap, key)) {
             return null;
         }
-        StandInChunk c = s.getIfReady(key);
-        if (c == null) {
-            c = fromLive(level, s, key);
-        }
+        StandInChunk c = readyOrLive(level, s, key);
         if (c != null) {
             handed(s, c, key);
         }
@@ -1481,6 +1501,37 @@ public final class StandIns {
      */
     @Nullable
     private static StandInChunk fromLive(ServerLevel level, StandInStore s, long key) {
+        LevelChunk chunk = inMemory(level, key);
+        if (chunk == null) {
+            return null;
+        }
+        s.putReady(key, StandInContent.fromLive(chunk), Config.STAND_IN_CACHE_CHUNKS.get());
+        return s.getIfReady(key);
+    }
+
+    /**
+     * The stand-in that is made already, or the one of the chunk in memory. A foreign chunk system changes the status of a
+     * chunk on other threads and its listeners hear of it later: a chunk may have been FULL, written to, and below FULL again
+     * before the stand-in made earlier was dropped. So there the chunk in memory always goes first.
+     */
+    @Nullable
+    private static StandInChunk readyOrLive(ServerLevel level, StandInStore s, long key) {
+        StandInChunk c = s.getIfReady(key);
+        if (c == null) {
+            return fromLive(level, s, key);
+        }
+        if (Features.foreignChunkSystem()) {
+            LevelChunk chunk = inMemory(level, key);
+            // made from that very chunk: they share their sections
+            if (chunk != null && chunk.getSection(0) != c.getSection(0)) {
+                return fromLive(level, s, key);
+            }
+        }
+        return c;
+    }
+
+    @Nullable
+    private static LevelChunk inMemory(ServerLevel level, long key) {
         ChunkMap map = level.getChunkSource().chunkMap;
         ChunkHolder h = map.getVisibleChunkIfPresent(key);
         if (h == null) {
@@ -1498,8 +1549,7 @@ public final class StandIns {
         } else {
             return null;
         }
-        s.putReady(key, StandInContent.fromLive(chunk), Config.STAND_IN_CACHE_CHUNKS.get());
-        return s.getIfReady(key);
+        return chunk;
     }
 
     private static int airWaiting() {
@@ -1541,10 +1591,7 @@ public final class StandIns {
             return null;
         }
         StandInStore s = store(level);
-        StandInChunk c = s.getIfReady(key);
-        if (c == null) {
-            c = fromLive(level, s, key);
-        }
+        StandInChunk c = readyOrLive(level, s, key);
         if (c == null) {
             c = s.get(key, Config.STAND_IN_CACHE_CHUNKS.get());
         }
