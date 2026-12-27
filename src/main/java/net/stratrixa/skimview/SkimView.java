@@ -165,8 +165,10 @@ public final class SkimView {
 
     private static void onChunkLoad(ChunkEvent.Load event) {
         // also before the server has started: the spawn chunks
-        if (event.getLevel() instanceof ServerLevel && event.getChunk() instanceof net.minecraft.world.level.chunk.LevelChunk chunk) {
+        if (event.getLevel() instanceof ServerLevel loadedIn && event.getChunk() instanceof net.minecraft.world.level.chunk.LevelChunk chunk
+                && Features.chunkSystemMod() != null) {
             ChunkSystemCheck.onLoad(chunk);
+            StandIns.onAnyLoad(loadedIn, chunk.getPos().toLong());
         }
         if (feeder != null && event.getLevel() instanceof ServerLevel level) {
             try {

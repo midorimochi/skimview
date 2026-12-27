@@ -171,6 +171,9 @@ public final class StandIns {
         neverReadyUnloads = 0;
         server = srv;
         pool = new BuildPool(Tuning.previewThreads(), Config.WORKER_NICE.get());
+        if (Features.foreignChunkSystem()) {
+            RegionReads.start();
+        }
         sable = ModList.get().isLoaded("sable");
         if (sable) {
             try {
@@ -225,6 +228,7 @@ public final class StandIns {
             pool.shutdown();
             pool = null;
         }
+        RegionReads.stop();
         server = null;
     }
 
@@ -334,7 +338,7 @@ public final class StandIns {
 
     /** The saved chunk, for the commands. */
     public static CompletableFuture<Optional<CompoundTag>> readSaved(ServerLevel level, ChunkPos pos) {
-        return StandInStore.readSaved(level, pos);
+        return StandInStore.readSaved(level, pos, false);
     }
 
     static void countSyncBuild(long nanos) {
@@ -603,7 +607,8 @@ public final class StandIns {
             for (int k = 0; k < keys.length && k < limit; k++) {
                 long key = keys[k];
                 wantedHere.add(key);
-                if (useReal(map, key)) {
+                // a chunk that loads drops its entry: no need to ask a foreign chunk system (its holders are locked) for a known one
+                if ((!Features.foreignChunkSystem() || !store.contains(key)) && useReal(map, key)) {
                     continue;
                 }
                 // in memory below FULL: newer than the disk may be, and needs no read
@@ -1243,6 +1248,11 @@ public final class StandIns {
         }
     }
 
+    /** ChunkEvent.Load with a foreign chunk system, also before {@link #start}. */
+    public static void onAnyLoad(ServerLevel level, long key) {
+        RegionReads.onLoad(level, key);
+    }
+
     /** ChunkEvent.Load: the real chunk is there now. */
     public static void onRealLoad(ServerLevel level, ChunkPos pos) {
         StandInStore s = STORES.get(level);
@@ -1777,6 +1787,9 @@ public final class StandIns {
                 syncBuilds, syncNanos / 1e6, syncMaxNanos / 1e6, setBlockWaits, setBlockNanos / 1e6, setBlockMaxNanos / 1e6, exactNotReady, physicsAir,
                 airChunksSeen, airSwappedReady, airWaiting(), startHandouts, biomeAnswers));
         lines.addAll(SyncStats.lines());
+        if (Features.foreignChunkSystem()) {
+            lines.add(String.format("saved chunks read from the region files %d, through the chunk system %d", RegionReads.DIRECT.get(), RegionReads.PASSED_ON.get()));
+        }
         lines.add(String.format("worker threads: nice +%d %s (set %d, failed %d)", Config.WORKER_NICE.get(),
                 ThreadNice.available() ? "(Linux, JNA)" : "(not available here: Java priorities only)", ThreadNice.changes, ThreadNice.failures));
         return lines;

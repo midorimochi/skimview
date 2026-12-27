@@ -811,13 +811,22 @@ final class ChunkFeeder {
             while (i < st.capDeferred.size() && st.inFlight < maxInFlight && StandIns.readsInFlight(level) < readCap) {
                 long key = st.capDeferred.getLong(i++);
                 if (st.fake.containsKey(key) || st.realSent.contains(key) || !view.contains(ChunkPos.getX(key), ChunkPos.getZ(key))
-                        || sender.isPending(key) || chunkMap.getChunkToSend(key) != null) {
+                        || sender.isPending(key) || readyToSend(chunkMap, key)) {
                     continue;
                 }
                 request(st, level, ctx, key, includeBe, diag);
             }
             st.capDeferredAt = i;
         }
+    }
+
+    /**
+     * Vanilla can send the chunk. For the scans, which ask for the whole view: with C2ME looking up a holder takes a lock that
+     * its low priority threads hold too, and the server thread waited for them; so only the holders in the map vanilla
+     * publishes once per tick are asked. A chunk that got ready since is noticed before anything is sent (handleResult).
+     */
+    private static boolean readyToSend(net.minecraft.server.level.ChunkMap chunkMap, long key) {
+        return (!Features.foreignChunkSystem() || chunkMap.visibleChunkMap.containsKey(key)) && chunkMap.getChunkToSend(key) != null;
     }
 
     private void scanPlayer(PlayerState st, ServerLevel level, ChunkTrackingView.Positioned view, int tick) {
@@ -880,7 +889,7 @@ final class ChunkFeeder {
                     }
                     continue;
                 }
-                if (sender.isPending(key) || chunkMap.getChunkToSend(key) != null) {
+                if (sender.isPending(key) || readyToSend(chunkMap, key)) {
                     if (diagNear) {
                         st.near[sender.isPending(key) ? 2 : 3]++;
                     }
