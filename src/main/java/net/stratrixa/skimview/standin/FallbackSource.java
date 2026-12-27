@@ -1,5 +1,6 @@
 package net.stratrixa.skimview.standin;
 
+import java.util.concurrent.CompletableFuture;
 import javax.annotation.Nullable;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
@@ -16,5 +17,17 @@ public interface FallbackSource {
     /** False if this source can never make contents in the level (then PLAYER tickets must stay). Server thread. */
     default boolean canBuild(ServerLevel level) {
         return true;
+    }
+
+    /**
+     * What {@link #build} would have to wait for in this place. A build that is prepared ahead of time goes to the pool
+     * after it, so that no worker waits. Any thread; must be quick.
+     *
+     * @param cls the class of the build (see {@link BuildPool})
+     * @return null if there is nothing to wait for
+     */
+    @Nullable
+    default CompletableFuture<?> prepare(ServerLevel level, ChunkPos pos, int cls) {
+        return null;
     }
 }

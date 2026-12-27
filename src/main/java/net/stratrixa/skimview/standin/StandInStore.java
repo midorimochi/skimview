@@ -181,14 +181,30 @@ final class StandInStore {
         entry.shared = started != null;
         put(key, entry, capacity);
         read.whenComplete((opt, err) -> {
-            try {
-                pool.submit(b);
-            } catch (Throwable t) {
-                // rejected while stopping; nobody will wait for it
-                b.cancel();
+            CompletableFuture<?> first = null;
+            if (fallback != null && opt != null && opt.isEmpty()) {
+                try {
+                    first = fallback.prepare(level, new ChunkPos(key), cls);
+                } catch (Throwable t) {
+                    StandIns.logOnce("preparing a stand-in chunk failed", t);
+                }
+            }
+            if (first == null) {
+                submit(b);
+            } else {
+                first.whenComplete((v, e2) -> submit(b));
             }
         });
         return true;
+    }
+
+    private void submit(Build b) {
+        try {
+            pool.submit(b);
+        } catch (Throwable t) {
+            // rejected while stopping; nobody will wait for it
+            b.cancel();
+        }
     }
 
     /**

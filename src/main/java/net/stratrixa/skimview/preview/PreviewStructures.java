@@ -65,6 +65,8 @@ public final class PreviewStructures {
     public static final Object END_CITY_LOCK = new Object();
     /** Same reach as ChunkGenerator.createReferences. */
     private static final int REACH = 8;
+    /** How many chunks further than needed starts are made in advance. */
+    private static final int AHEAD = 6;
     /** Start chunks remembered (most hold nothing). */
     private static final int CACHE_LIMIT = 1 << 16;
     /** Steps that nobody sees from above: structures of these steps are left out. */
@@ -314,18 +316,26 @@ public final class PreviewStructures {
     /**
      * For a chunk that is about to be built on the pool: the starts around it (and the chunks it takes terrain from) that
      * are not made yet, each put on the pool as a job of its own. A big village takes a tenth of a second or more; the
-     * other workers build something else meanwhile instead of all waiting for it.
+     * other workers build something else meanwhile instead of all waiting for it. Those a little further out are put on
+     * the pool too, but not waited for: a fast player gets there soon, and the ground next to it must not wait then.
      *
      * @return done when they are made; null if nothing is missing
      */
     @Nullable
     CompletableFuture<Void> pending(ChunkPos pos, BuildPool pool, int cls) {
         List<Slot> missing = null;
-        int reach = REACH + 2;
+        int need = REACH + 2;
+        int reach = need + AHEAD;
         for (int cx = pos.x - reach; cx <= pos.x + reach; cx++) {
             for (int cz = pos.z - reach; cz <= pos.z + reach; cz++) {
                 Slot s = slot(cx, cz);
                 if (s != NOTHING && !s.isDone()) {
+                    if (Math.max(Math.abs(cx - pos.x), Math.abs(cz - pos.z)) > need) {
+                        if (s.job == null) {
+                            order(s, cls, pool);
+                        }
+                        continue;
+                    }
                     missing = missing == null ? new ArrayList<>() : missing;
                     missing.add(s);
                 }
@@ -335,22 +345,26 @@ public final class PreviewStructures {
             return null;
         }
         for (Slot s : missing) {
-            BuildPool.Job job;
-            boolean fresh = false;
-            synchronized (s) {
-                if (s.job == null) {
-                    s.job = new StartJob(s, cls, pool.nextSeq());
-                    fresh = true;
-                }
-                job = s.job;
-            }
-            if (fresh) {
-                pool.submit(job);
-            } else {
-                pool.promote(job, cls, Double.NEGATIVE_INFINITY);
-            }
+            order(s, cls, pool);
         }
         return CompletableFuture.allOf(missing.toArray(new CompletableFuture[0]));
+    }
+
+    private void order(Slot s, int cls, BuildPool pool) {
+        BuildPool.Job job;
+        boolean fresh = false;
+        synchronized (s) {
+            if (s.job == null) {
+                s.job = new StartJob(s, cls, pool.nextSeq());
+                fresh = true;
+            }
+            job = s.job;
+        }
+        if (fresh) {
+            pool.submit(job);
+        } else {
+            pool.promote(job, cls, Double.NEGATIVE_INFINITY);
+        }
     }
 
     private final class StartJob extends BuildPool.Job {

@@ -59,6 +59,14 @@ public final class Previews {
         public boolean canBuild(ServerLevel level) {
             return supports(level);
         }
+
+        @Nullable
+        @Override
+        public java.util.concurrent.CompletableFuture<?> prepare(ServerLevel level, ChunkPos pos, int cls) {
+            PreviewStore s = existing(level);
+            BuildPool pool = StandIns.pool();
+            return s == null || pool == null || s.builder.structures == null ? null : s.builder.structures.pending(pos, pool, cls);
+        }
     };
 
     private Previews() {}
