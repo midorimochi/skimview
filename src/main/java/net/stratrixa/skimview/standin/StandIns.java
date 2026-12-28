@@ -19,6 +19,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ChunkHolder;
+import net.minecraft.server.level.ChunkLevel;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ChunkResult;
 import net.minecraft.server.level.FullChunkStatus;
@@ -810,7 +811,7 @@ public final class StandIns {
             return biomeStandIn(cache, x, z);
         }
         if (!load) {
-            return null;
+            return status == ChunkStatus.FULL && Features.foreignChunkSystem() ? pendingStandIn(cache, x, z) : null;
         }
         try {
             ServerLevel level = (ServerLevel) cache.getLevel();
@@ -883,6 +884,29 @@ public final class StandIns {
             throw d;
         } catch (Throwable t) {
             logOnce("handing out a stand-in chunk failed", t);
+            return null;
+        }
+    }
+
+    /**
+     * The FULL chunk "only if it is loaded" (a mob looking for blocks around it): vanilla waits all the same if the chunk has a
+     * ticket and is not finished, and hands it out then. With C2ME many more chunks around the player are in that state, for
+     * longer. A stand-in that is made already answers it. Otherwise vanilla's way.
+     */
+    @Nullable
+    private static LevelChunk pendingStandIn(ServerChunkCache cache, int x, int z) {
+        try {
+            ServerLevel level = (ServerLevel) cache.getLevel();
+            if (inReplayScope() || !inOuterZone(level, x, z) || !physicsReadsHandled(level)) {
+                return null;
+            }
+            ChunkHolder h = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(ChunkPos.asLong(x, z));
+            if (h == null || h.getTicketLevel() > ChunkLevel.byStatus(ChunkStatus.FULL)) {
+                return null; // vanilla does not wait then: there is no chunk
+            }
+            return readyStandIn(level, x, z);
+        } catch (Throwable t) {
+            logOnce("answering a lookup of a chunk that is not finished failed", t);
             return null;
         }
     }
