@@ -22,11 +22,11 @@ public abstract class StructureStartMixin {
             original.call(level, structures, generator, random, box, pos);
             return;
         }
-        FeatureLock.readLock().lock();
+        FeatureLock.structureReadLock().lock();
         try {
             original.call(level, structures, generator, random, box, pos);
         } finally {
-            FeatureLock.readLock().unlock();
+            FeatureLock.structureReadLock().unlock();
         }
     }
 }

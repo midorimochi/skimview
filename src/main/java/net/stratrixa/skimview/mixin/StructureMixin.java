@@ -27,11 +27,11 @@ public abstract class StructureMixin {
         if (!FeatureLock.needsReadLock((Structure) (Object) this)) {
             return original.call(access, generator, biomes, random, templates, seed, pos, references, height, biome);
         }
-        FeatureLock.readLock().lock();
+        FeatureLock.structureReadLock().lock();
         try {
             return original.call(access, generator, biomes, random, templates, seed, pos, references, height, biome);
         } finally {
-            FeatureLock.readLock().unlock();
+            FeatureLock.structureReadLock().unlock();
         }
     }
 }

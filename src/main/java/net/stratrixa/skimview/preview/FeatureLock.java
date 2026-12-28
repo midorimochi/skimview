@@ -1,6 +1,8 @@
 package net.stratrixa.skimview.preview;
 
+import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import javax.annotation.Nullable;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -13,10 +15,13 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
  * not vanilla's alone (write lock), and real generation takes the read lock for them (mixin ConfiguredFeatureMixin):
  * real generation never waits for itself, only for the one modded feature a preview is placing at that moment. The same
  * goes for modded structures (mixins StructureMixin and StructureStartMixin), and for the few vanilla ones that do keep
- * state in static fields: strongholds and fortresses (piece weights) and jungle temples (the choice of stones).
+ * state in static fields: strongholds and fortresses (piece weights) and jungle temples (the choice of stones). They have
+ * a lock of their own, as laying out a big one takes long: features never wait for that.
  */
 public final class FeatureLock {
     static final ReentrantReadWriteLock LOCK = new ReentrantReadWriteLock();
+    /** For structures. Taken before {@link #LOCK} where both are needed. */
+    static final ReentrantReadWriteLock STRUCTURE_LOCK = new ReentrantReadWriteLock();
     /** True once a dimension places features in previews; until then real generation does not lock. */
     private static volatile boolean used;
     /** The same for structures. */
@@ -52,9 +57,13 @@ public final class FeatureLock {
         return VANILLA.get(type);
     }
 
-    /** Real generation is about to place this feature: must it hold the read lock? */
-    public static boolean needsReadLock(Feature<?> feature) {
-        return used && !isVanilla(feature) && IN_PREVIEW.get()[0] == 0;
+    /** What to hold while this feature is placed: the read lock for real generation, else (part of a structure) the write lock. */
+    @Nullable
+    public static Lock lockFor(Feature<?> feature) {
+        if (!used || isVanilla(feature)) {
+            return null;
+        }
+        return IN_PREVIEW.get()[0] == 0 ? LOCK.readLock() : LOCK.writeLock();
     }
 
     /** Real generation is about to lay out this structure. */
@@ -84,8 +93,8 @@ public final class FeatureLock {
         return IN_PREVIEW.get()[0] != 0;
     }
 
-    public static ReentrantReadWriteLock.ReadLock readLock() {
-        return LOCK.readLock();
+    public static Lock structureReadLock() {
+        return STRUCTURE_LOCK.readLock();
     }
 
     static void enter() {

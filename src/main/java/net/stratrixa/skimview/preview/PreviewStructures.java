@@ -555,7 +555,7 @@ public final class PreviewStructures {
         long t0 = System.nanoTime();
         StructureStart s;
         if (i.modded) {
-            FeatureLock.LOCK.writeLock().lock();
+            FeatureLock.STRUCTURE_LOCK.writeLock().lock();
         }
         FeatureLock.enter();
         try {
@@ -571,7 +571,7 @@ public final class PreviewStructures {
         } finally {
             FeatureLock.exit();
             if (i.modded) {
-                FeatureLock.LOCK.writeLock().unlock();
+                FeatureLock.STRUCTURE_LOCK.writeLock().unlock();
             }
             long ns = System.nanoTime() - t0;
             TRIED.incrementAndGet();
@@ -673,7 +673,7 @@ public final class PreviewStructures {
         long t0 = System.nanoTime();
         int mark = region.mark();
         if (s.modded) {
-            FeatureLock.LOCK.writeLock().lock();
+            FeatureLock.STRUCTURE_LOCK.writeLock().lock();
         }
         FeatureLock.enter();
         region.structures(true);
@@ -694,7 +694,7 @@ public final class PreviewStructures {
             region.structures(false);
             FeatureLock.exit();
             if (s.modded) {
-                FeatureLock.LOCK.writeLock().unlock();
+                FeatureLock.STRUCTURE_LOCK.writeLock().unlock();
             }
             PLACED.incrementAndGet();
             PLACED_NANOS.addAndGet(System.nanoTime() - t0);

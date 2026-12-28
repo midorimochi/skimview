@@ -2,6 +2,7 @@ package net.stratrixa.skimview.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import java.util.concurrent.locks.Lock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
@@ -22,14 +23,15 @@ public abstract class ConfiguredFeatureMixin {
 
     @WrapMethod(method = "place")
     private boolean skimview$apart(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos pos, Operation<Boolean> original) {
-        if (!FeatureLock.needsReadLock(feature)) {
+        Lock lock = FeatureLock.lockFor(feature);
+        if (lock == null) {
             return original.call(level, generator, random, pos);
         }
-        FeatureLock.readLock().lock();
+        lock.lock();
         try {
             return original.call(level, generator, random, pos);
         } finally {
-            FeatureLock.readLock().unlock();
+            lock.unlock();
         }
     }
 }
