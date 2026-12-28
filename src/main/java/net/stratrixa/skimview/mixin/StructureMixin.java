@@ -2,6 +2,7 @@ package net.stratrixa.skimview.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import java.util.concurrent.locks.Lock;
 import java.util.function.Predicate;
 import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
@@ -27,11 +28,11 @@ public abstract class StructureMixin {
         if (!FeatureLock.needsReadLock((Structure) (Object) this)) {
             return original.call(access, generator, biomes, random, templates, seed, pos, references, height, biome);
         }
-        FeatureLock.structureReadLock().lock();
+        Lock lock = FeatureLock.lockStructures();
         try {
             return original.call(access, generator, biomes, random, templates, seed, pos, references, height, biome);
         } finally {
-            FeatureLock.structureReadLock().unlock();
+            lock.unlock();
         }
     }
 }

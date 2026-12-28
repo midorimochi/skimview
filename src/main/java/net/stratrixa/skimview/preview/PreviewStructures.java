@@ -71,6 +71,11 @@ public final class PreviewStructures {
     static final int REACH = 8;
     /** How many chunks further than needed starts are made in advance. */
     private static final int AHEAD = 10;
+    /** How often the layout of one structure is given up because real generation waits for it. */
+    private static final int MAKE_WAY = 12;
+    private static final long MAKE_WAY_NANOS = 20_000_000L;
+    /** Chunks looked at in one go while scouting. */
+    private static final int SCOUT_BITE = 512;
     /** Start chunks remembered (most hold nothing). */
     private static final int CACHE_LIMIT = 1 << 16;
     /** Steps that nobody sees from above: structures of these steps are left out (and strongholds, whose step is the surface). */
@@ -87,6 +92,8 @@ public final class PreviewStructures {
     static final AtomicLong MADE = new AtomicLong();
     static final AtomicLong MADE_NANOS = new AtomicLong();
     static final AtomicLong TRIED = new AtomicLong();
+    /** Layouts given up for real generation. */
+    static final AtomicLong MADE_WAY = new AtomicLong();
     static final AtomicLong PLACED = new AtomicLong();
     static final AtomicLong PLACED_NANOS = new AtomicLong();
     /** Per structure id: tries, ns, longest ns. */
@@ -321,8 +328,8 @@ public final class PreviewStructures {
     /**
      * For a chunk that is about to be built on the pool: the starts around it (and the chunks it takes terrain from) that
      * are not made yet, each put on the pool as a job of its own. A big village takes a tenth of a second or more; the
-     * other workers build something else meanwhile instead of all waiting for it. Those a little further out are put on
-     * the pool too, but not waited for: a fast player gets there soon, and the ground next to it must not wait then.
+     * other workers build something else meanwhile instead of all waiting for it. For the ground next to a player those a
+     * little further out are put on the pool too, behind the rest and not waited for: a fast player gets there soon.
      *
      * @param wanted the class of the build. The starts go at normal thread priority even if it is only looked at: dozens
      *               of chunks can wait for one of them
@@ -330,17 +337,17 @@ public final class PreviewStructures {
      */
     @Nullable
     CompletableFuture<Void> pending(ChunkPos pos, BuildPool pool, int wanted) {
-        int cls = Math.min(wanted, BuildPool.CLASS_STAND_IN);
         List<Slot> missing = null;
         int need = REACH + 2;
-        int reach = need + AHEAD;
+        int reach = wanted < BuildPool.CLASS_VISUAL ? need + AHEAD : need;
         for (int cx = pos.x - reach; cx <= pos.x + reach; cx++) {
             for (int cz = pos.z - reach; cz <= pos.z + reach; cz++) {
                 Slot s = slot(cx, cz);
                 if (s != NOTHING && !s.isDone()) {
-                    if (Math.max(Math.abs(cx - pos.x), Math.abs(cz - pos.z)) > need) {
+                    int d = Math.max(Math.abs(cx - pos.x), Math.abs(cz - pos.z));
+                    if (d > need) {
                         if (s.job == null) {
-                            order(s, cls, pool);
+                            order(s, BuildPool.CLASS_VISUAL, d, pool);
                         }
                         continue;
                     }
@@ -353,14 +360,15 @@ public final class PreviewStructures {
             return null;
         }
         for (Slot s : missing) {
-            order(s, cls, pool);
+            order(s, Math.min(wanted, BuildPool.CLASS_STAND_IN), Double.NEGATIVE_INFINITY, pool);
         }
         return CompletableFuture.allOf(missing.toArray(new CompletableFuture[0]));
     }
 
     /**
-     * Finds the structures around a player that is not flying yet, behind all other work. A take-off needs hundreds of
-     * preview chunks at once, and each of them all the starts around it. Server thread; cheap.
+     * Finds the structures around a player that is not flying yet, nearest first, behind all other work and one after
+     * another: the world is still loading then, and the client needs the CPU. A take-off needs hundreds of preview chunks
+     * at once, and each of them all the starts around it. Server thread; cheap.
      *
      * @return false if the last look is still going on
      */
@@ -368,21 +376,35 @@ public final class PreviewStructures {
         if (!scouting.compareAndSet(false, true)) {
             return false;
         }
+        scoutOn(center, radius, 0, pool);
+        return true;
+    }
+
+    /** One start (or a bite of chunks without any), then back into the queue. */
+    private void scoutOn(ChunkPos center, int radius, int from, BuildPool pool) {
+        int side = 2 * radius + 1;
         BuildPool.Job job = new BuildPool.Job(BuildPool.CLASS_TEST, 0.0, pool.nextSeq()) {
             @Override
             protected void compute() {
+                int i = from;
+                boolean more = false;
                 try {
-                    for (int cx = center.x - radius; cx <= center.x + radius; cx++) {
-                        for (int cz = center.z - radius; cz <= center.z + radius; cz++) {
-                            Slot s = slot(cx, cz);
-                            if (s != NOTHING && !s.isDone() && s.job == null) {
-                                order(s, BuildPool.CLASS_TEST, pool);
-                            }
+                    boolean made = false;
+                    for (int end = Math.min(side * side, from + SCOUT_BITE); i < end && !made; i++) {
+                        long at = spiral(i);
+                        Slot s = slot(center.x + ChunkPos.getX(at), center.z + ChunkPos.getZ(at));
+                        if (s != NOTHING && !s.isDone() && s.job == null) {
+                            make(s);
+                            made = true;
                         }
                     }
+                    more = i < side * side;
                 } catch (Throwable t) {
                     Previews.logOnce("looking for structures around a player failed", t);
-                } finally {
+                }
+                if (more) {
+                    scoutOn(center, radius, i, pool);
+                } else {
                     scouting.set(false);
                 }
             }
@@ -397,15 +419,31 @@ public final class PreviewStructures {
         } catch (Throwable t) {
             scouting.set(false);
         }
-        return true;
     }
 
-    private void order(Slot s, int cls, BuildPool pool) {
+    /** The i-th chunk of a square spiral around (0, 0). */
+    static long spiral(int i) {
+        if (i == 0) {
+            return ChunkPos.asLong(0, 0);
+        }
+        int r = (int) Math.ceil((Math.sqrt(i + 1.0) - 1) / 2);
+        int at = i - (2 * r - 1) * (2 * r - 1);
+        int side = at / (2 * r);
+        int k = at % (2 * r);
+        return switch (side) {
+            case 0 -> ChunkPos.asLong(-r + k, -r);
+            case 1 -> ChunkPos.asLong(r, -r + k);
+            case 2 -> ChunkPos.asLong(r - k, r);
+            default -> ChunkPos.asLong(-r, r - k);
+        };
+    }
+
+    private void order(Slot s, int cls, double score, BuildPool pool) {
         BuildPool.Job job;
         boolean fresh = false;
         synchronized (s) {
             if (s.job == null) {
-                s.job = new StartJob(s, cls, pool.nextSeq());
+                s.job = new StartJob(s, cls, score, pool.nextSeq());
                 fresh = true;
             }
             job = s.job;
@@ -413,15 +451,15 @@ public final class PreviewStructures {
         if (fresh) {
             pool.submit(job);
         } else {
-            pool.promote(job, cls, Double.NEGATIVE_INFINITY);
+            pool.promote(job, cls, score);
         }
     }
 
     private final class StartJob extends BuildPool.Job {
         private final Slot slot;
 
-        StartJob(Slot slot, int cls, long seq) {
-            super(cls, Double.NEGATIVE_INFINITY, seq);
+        StartJob(Slot slot, int cls, double score, long seq) {
+            super(cls, score, seq);
             this.slot = slot;
         }
 
@@ -552,11 +590,27 @@ public final class PreviewStructures {
         if (i.structure.getClass() == OceanMonumentStructure.class && !seaAt(pos)) {
             return Made.NONE;
         }
-        long t0 = System.nanoTime();
+        for (int way = 0; i.modded && way < MAKE_WAY; way++) {
+            try {
+                return generate(i, pos, FeatureLock.layoutHeight(height));
+            } catch (FeatureLock.MakeWay e) {
+                MADE_WAY.incrementAndGet();
+                // real generation often comes back for the next chunk: a little later each time
+                java.util.concurrent.locks.LockSupport.parkNanos((way + 1) * MAKE_WAY_NANOS);
+            }
+        }
+        return generate(i, pos, height);
+    }
+
+    private Made generate(Info i, ChunkPos pos, LevelHeightAccessor height) {
+        if (DISABLED.containsKey(i.id)) {
+            return Made.UNKNOWN;
+        }
         StructureStart s;
         if (i.modded) {
-            FeatureLock.STRUCTURE_LOCK.writeLock().lock();
+            FeatureLock.lockStructuresAlone();
         }
+        long t0 = System.nanoTime();
         FeatureLock.enter();
         try {
             // the arguments of ChunkGenerator.tryGenerateStructure for a chunk without a start
@@ -565,13 +619,15 @@ public final class PreviewStructures {
             if (s.isValid()) {
                 s.getBoundingBox(); // computed once and kept: before other threads see the start
             }
+        } catch (FeatureLock.MakeWay e) {
+            throw e;
         } catch (Exception | LinkageError | StackOverflowError | AssertionError t) {
             disable(i.id, "made", t);
             return Made.UNKNOWN;
         } finally {
             FeatureLock.exit();
             if (i.modded) {
-                FeatureLock.STRUCTURE_LOCK.writeLock().unlock();
+                FeatureLock.unlockStructuresAlone();
             }
             long ns = System.nanoTime() - t0;
             TRIED.incrementAndGet();
@@ -673,7 +729,7 @@ public final class PreviewStructures {
         long t0 = System.nanoTime();
         int mark = region.mark();
         if (s.modded) {
-            FeatureLock.STRUCTURE_LOCK.writeLock().lock();
+            FeatureLock.lockStructuresAlone();
         }
         FeatureLock.enter();
         region.structures(true);
@@ -694,7 +750,7 @@ public final class PreviewStructures {
             region.structures(false);
             FeatureLock.exit();
             if (s.modded) {
-                FeatureLock.STRUCTURE_LOCK.writeLock().unlock();
+                FeatureLock.unlockStructuresAlone();
             }
             PLACED.incrementAndGet();
             PLACED_NANOS.addAndGet(System.nanoTime() - t0);
@@ -761,6 +817,7 @@ public final class PreviewStructures {
         MADE.set(0);
         MADE_NANOS.set(0);
         TRIED.set(0);
+        MADE_WAY.set(0);
         PLACED.set(0);
         PLACED_NANOS.set(0);
         COST.clear();
@@ -781,8 +838,8 @@ public final class PreviewStructures {
         long tried = TRIED.get();
         long placed = PLACED.get();
         return String.format("preview structures on: %d found in %d tries (avg %.1f ms, longest %.1f ms %s), placed into chunks %d times (avg %.2f ms),"
-                        + " failed and left out %d%s", MADE.get(), tried, tried == 0 ? 0.0 : MADE_NANOS.get() / 1e6 / tried, slowestNanos / 1e6, slowest,
-                placed, placed == 0 ? 0.0 : PLACED_NANOS.get() / 1e6 / placed, DISABLED.size(), DISABLED.isEmpty() ? "" : " " + new TreeMap<>(DISABLED).keySet());
+                        + " made way for real generation %d times, failed and left out %d%s", MADE.get(), tried, tried == 0 ? 0.0 : MADE_NANOS.get() / 1e6 / tried, slowestNanos / 1e6, slowest,
+                placed, placed == 0 ? 0.0 : PLACED_NANOS.get() / 1e6 / placed, MADE_WAY.get(), DISABLED.size(), DISABLED.isEmpty() ? "" : " " + new TreeMap<>(DISABLED).keySet());
     }
 
     /** For the log and the structures command: what is shown and what is not, with the reason. */

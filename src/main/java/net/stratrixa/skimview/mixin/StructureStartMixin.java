@@ -2,6 +2,7 @@ package net.stratrixa.skimview.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import java.util.concurrent.locks.Lock;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.StructureManager;
@@ -22,11 +23,11 @@ public abstract class StructureStartMixin {
             original.call(level, structures, generator, random, box, pos);
             return;
         }
-        FeatureLock.structureReadLock().lock();
+        Lock lock = FeatureLock.lockStructures();
         try {
             original.call(level, structures, generator, random, box, pos);
         } finally {
-            FeatureLock.structureReadLock().unlock();
+            lock.unlock();
         }
     }
 }

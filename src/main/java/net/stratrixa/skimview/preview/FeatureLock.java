@@ -1,8 +1,10 @@
 package net.stratrixa.skimview.preview;
 
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import javax.annotation.Nullable;
+import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -93,8 +95,71 @@ public final class FeatureLock {
         return IN_PREVIEW.get()[0] != 0;
     }
 
-    public static Lock structureReadLock() {
-        return STRUCTURE_LOCK.readLock();
+    /** Threads of real generation that wait for a preview to finish with a structure. */
+    private static final AtomicInteger REAL_WAITING = new AtomicInteger();
+
+    /**
+     * Takes the lock of real generation for a structure. A preview that is laying one out (a big one takes seconds on a
+     * busy PC, and the server thread may wait for this chunk) gives up and starts again later, see {@link #layoutHeight}.
+     */
+    public static Lock lockStructures() {
+        Lock lock = STRUCTURE_LOCK.readLock();
+        if (!lock.tryLock()) {
+            REAL_WAITING.incrementAndGet();
+            try {
+                lock.lock();
+            } finally {
+                REAL_WAITING.decrementAndGet();
+            }
+        }
+        return lock;
+    }
+
+    /**
+     * For a preview: no one else lays out or places a structure of this kind. At normal thread priority, as real generation
+     * may come to wait for it: a worker of low priority hardly gets the CPU on a busy PC. It stays there for the rest of its
+     * job (the pool sets the priority of each).
+     */
+    static void lockStructuresAlone() {
+        Thread t = Thread.currentThread();
+        if (t.getPriority() < Thread.NORM_PRIORITY) {
+            t.setPriority(Thread.NORM_PRIORITY);
+        }
+        STRUCTURE_LOCK.writeLock().lock();
+    }
+
+    static void unlockStructuresAlone() {
+        STRUCTURE_LOCK.writeLock().unlock();
+    }
+
+    /** Thrown through the layout of a structure for a preview when real generation needs the lock. */
+    static final class MakeWay extends RuntimeException {
+        MakeWay() {
+            super("real generation waits", null, false, false);
+        }
+    }
+
+    /** The height of the level for laying out a structure under the write lock: asked for again and again on the way. */
+    static LevelHeightAccessor layoutHeight(LevelHeightAccessor height) {
+        return new LevelHeightAccessor() {
+            private void look() {
+                if (REAL_WAITING.get() > 0) {
+                    throw new MakeWay();
+                }
+            }
+
+            @Override
+            public int getHeight() {
+                look();
+                return height.getHeight();
+            }
+
+            @Override
+            public int getMinBuildHeight() {
+                look();
+                return height.getMinBuildHeight();
+            }
+        };
     }
 
     static void enter() {
