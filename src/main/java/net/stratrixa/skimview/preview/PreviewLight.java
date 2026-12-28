@@ -162,6 +162,7 @@ final class PreviewLight {
             light = new byte[size];
         }
         to = size;
+        Arrays.fill(waitingCount, 0); // in case the last chunk on this thread failed on the way
         int giving = 0;
         for (int i = 0; i < 9; i++) {
             giving |= read(i, chunks[i], low, high, around) ? 1 << i : 0;
