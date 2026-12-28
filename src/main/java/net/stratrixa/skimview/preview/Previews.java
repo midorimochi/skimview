@@ -123,9 +123,40 @@ public final class Previews {
                         store(level);
                     }
                 }
+                if (event.getServer().getTickCount() % 20 == 0) {
+                    scout();
+                }
             }
         } catch (Throwable t) {
             logOnce("preview tick failed", t);
+        }
+    }
+
+    /** Where each player was when the structures around it were last looked for. Server thread. */
+    private static final java.util.Map<java.util.UUID, Long> SCOUTED = new java.util.HashMap<>();
+
+    /** Structures around players are found before they take off, one player per second. */
+    private static void scout() {
+        BuildPool pool = StandIns.pool();
+        if (pool == null) {
+            return;
+        }
+        for (Map.Entry<ServerLevel, Optional<PreviewStore>> e : STORES.entrySet()) {
+            PreviewStructures structures = e.getValue().map(s -> s.builder.structures).orElse(null);
+            if (structures == null) {
+                continue;
+            }
+            for (net.minecraft.server.level.ServerPlayer p : e.getKey().players()) {
+                long at = p.chunkPosition().toLong() ^ e.getKey().dimension().hashCode();
+                Long last = SCOUTED.get(p.getUUID());
+                if (p.tickCount > WARM_UP_AFTER_TICKS && (last == null || last != at)) {
+                    int view = Math.min(e.getKey().getServer().getPlayerList().getViewDistance(), p.requestedViewDistance());
+                    if (structures.scout(p.chunkPosition(), view + PreviewStructures.REACH + 2, pool)) {
+                        SCOUTED.put(p.getUUID(), at);
+                    }
+                    break;
+                }
+            }
         }
     }
 
@@ -136,6 +167,7 @@ public final class Previews {
         }
         STORES.clear();
         warmUpWaiting.clear();
+        SCOUTED.clear();
         LOGGED.clear();
         PreviewVegetation.forgetDisabled();
         PreviewStructures.forgetDisabled();

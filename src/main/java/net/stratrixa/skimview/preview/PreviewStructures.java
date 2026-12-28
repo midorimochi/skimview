@@ -67,7 +67,7 @@ public final class PreviewStructures {
     /** Held around EndCityPieces.startHouseTower (see EndCityPiecesMixin). */
     public static final Object END_CITY_LOCK = new Object();
     /** Same reach as ChunkGenerator.createReferences. */
-    private static final int REACH = 8;
+    static final int REACH = 8;
     /** How many chunks further than needed starts are made in advance. */
     private static final int AHEAD = 10;
     /** Start chunks remembered (most hold nothing). */
@@ -136,6 +136,7 @@ public final class PreviewStructures {
     /** Why a structure of this dimension is not shown, by id. */
     private final Map<String, String> leftOut;
     private final ConcurrentHashMap<Long, Slot> starts = new ConcurrentHashMap<>();
+    private final AtomicBoolean scouting = new AtomicBoolean();
 
     private PreviewStructures(ServerLevel level, NoiseBasedChunkGenerator gen, Map<Structure, Info> infos, List<Candidates> sets,
                               Map<String, String> leftOut) {
@@ -354,6 +355,48 @@ public final class PreviewStructures {
             order(s, cls, pool);
         }
         return CompletableFuture.allOf(missing.toArray(new CompletableFuture[0]));
+    }
+
+    /**
+     * Finds the structures around a player that is not flying yet, behind all other work. A take-off needs hundreds of
+     * preview chunks at once, and each of them all the starts around it. Server thread; cheap.
+     *
+     * @return false if the last look is still going on
+     */
+    boolean scout(ChunkPos center, int radius, BuildPool pool) {
+        if (!scouting.compareAndSet(false, true)) {
+            return false;
+        }
+        BuildPool.Job job = new BuildPool.Job(BuildPool.CLASS_TEST, 0.0, pool.nextSeq()) {
+            @Override
+            protected void compute() {
+                try {
+                    for (int cx = center.x - radius; cx <= center.x + radius; cx++) {
+                        for (int cz = center.z - radius; cz <= center.z + radius; cz++) {
+                            Slot s = slot(cx, cz);
+                            if (s != NOTHING && !s.isDone() && s.job == null) {
+                                order(s, BuildPool.CLASS_TEST, pool);
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    Previews.logOnce("looking for structures around a player failed", t);
+                } finally {
+                    scouting.set(false);
+                }
+            }
+
+            @Override
+            protected void onCancelled() {
+                scouting.set(false);
+            }
+        };
+        try {
+            pool.submit(job);
+        } catch (Throwable t) {
+            scouting.set(false);
+        }
+        return true;
     }
 
     private void order(Slot s, int cls, BuildPool pool) {
