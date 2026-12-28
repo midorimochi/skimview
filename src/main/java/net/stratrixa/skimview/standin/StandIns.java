@@ -607,12 +607,7 @@ public final class StandIns {
             for (int k = 0; k < keys.length && k < limit; k++) {
                 long key = keys[k];
                 wantedHere.add(key);
-                // a chunk that loads drops its entry: no need to ask a foreign chunk system (its holders are locked) for a known one
-                if ((!Features.foreignChunkSystem() || !store.contains(key)) && useReal(map, key)) {
-                    continue;
-                }
-                // in memory below FULL: newer than the disk may be, and needs no read
-                if (!store.contains(key) && fromLive(level, store, key) != null) {
+                if (nothingToBuild(level, map, store, key)) {
                     continue;
                 }
                 int kdx = ChunkPos.getX(key) - c.x;
@@ -645,10 +640,7 @@ public final class StandIns {
                         int kdx = x - startX[i];
                         int kdz = z - startZ[i];
                         long key = ChunkPos.asLong(x, z);
-                        if (!isCritical(kdx, kdz, svx, svz) || !wantedHere.add(key) || useReal(map, key)) {
-                            continue;
-                        }
-                        if (!store.contains(key) && fromLive(level, store, key) != null) {
+                        if (!isCritical(kdx, kdz, svx, svz) || !wantedHere.add(key) || nothingToBuild(level, map, store, key)) {
                             continue;
                         }
                         if (store.prefetch(key, BuildPool.CLASS_CRITICAL, nearScore(kdx, kdz, tick), capacity)) {
@@ -664,6 +656,22 @@ public final class StandIns {
             prefetchWithdrawn += s.retain(w != null ? w : it.unimi.dsi.fastutil.longs.LongSets.EMPTY_SET,
                     key -> inZone(s.level, ChunkPos.getX(key), ChunkPos.getZ(key)));
         }
+    }
+
+    /** The chunk needs no stand-in built ahead: the real one is there, or its stand-in comes from the chunk in memory. */
+    private static boolean nothingToBuild(ServerLevel level, ChunkMap map, StandInStore store, long key) {
+        if (Features.foreignChunkSystem()) {
+            // C2ME locks the holders, and its low priority threads may hold such a lock for long: not one is asked for here that
+            // is not needed. A known entry is dropped when its chunk loads; else the holders published once per tick will do
+            // (a chunk in memory goes before what is built here, see readyOrLive).
+            if (store.contains(key)) {
+                return false;
+            }
+            ChunkHolder h = map.visibleChunkMap.get(key);
+            return h != null && h.getChunkIfPresent(ChunkStatus.FULL) instanceof LevelChunk;
+        }
+        // in memory below FULL: newer than the disk may be, and needs no read
+        return useReal(map, key) || (!store.contains(key) && fromLive(level, store, key) != null);
     }
 
     /** Radius 2 around active players, plus the chunks under Sable ships in a zone. */
