@@ -11,6 +11,7 @@
     "ServerChunkCacheMixin",
     "LevelMixin",
     "ChunkMapMixin",
+    "ChunkMapUnloadMixin",
     "BlockStateBaseMixin",
     "LevelTicksMixin",
     "EndCityPiecesMixin",

@@ -443,8 +443,11 @@ final class StandInStore {
      * ChunkOpt notes every position read and found empty, for all dimensions together, and vanilla then takes a saved chunk
      * at that position in another dimension for missing and generates it anew. We read a lot of empty positions.
      */
-    public static CompletableFuture<Optional<CompoundTag>> readSaved(ServerLevel level, ChunkPos pos) {
+    public static CompletableFuture<Optional<CompoundTag>> readSaved(ServerLevel level, ChunkPos pos, boolean standIn) {
         ChunkMap map = level.getChunkSource().chunkMap;
+        if (Features.foreignChunkSystem()) {
+            return RegionReads.read(level, pos, standIn, () -> Features.readAroundChunkStorage() ? map.worker.loadAsync(pos) : map.read(pos));
+        }
         return Features.readAroundChunkStorage() ? map.worker.loadAsync(pos) : map.read(pos);
     }
 
@@ -456,7 +459,7 @@ final class StandInStore {
         SyncStats.READS_OUT.incrementAndGet();
         CompletableFuture<Optional<CompoundTag>> r;
         try {
-            r = readSaved(level, pos);
+            r = readSaved(level, pos, standIn);
         } catch (Throwable t) {
             perLevel.decrementAndGet();
             SyncStats.READS_OUT.decrementAndGet();
