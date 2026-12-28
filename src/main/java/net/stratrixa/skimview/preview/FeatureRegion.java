@@ -29,6 +29,8 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
@@ -60,7 +62,7 @@ import net.minecraft.world.ticks.LevelTickAccess;
  * <p>Nothing here reaches the real chunks. What cannot be answered (the ServerLevel, a chunk's raw sections) throws,
  * and the caller then drops that feature.
  */
-final class FeatureRegion implements WorldGenLevel {
+public final class FeatureRegion implements WorldGenLevel {
     private static final ResourceLocation RANDOM_NAME = ResourceLocation.withDefaultNamespace("worldgen_region_random");
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
     private static final BlockState VOID_AIR = Blocks.VOID_AIR.defaultBlockState();
@@ -82,6 +84,9 @@ final class FeatureRegion implements WorldGenLevel {
     @Nullable
     private RandomSource random;
     private long subTick;
+    /** A structure is being placed: block entities answer (their random numbers count) and shapes are settled after it. */
+    private boolean structures;
+    private final IntArrayList unsettled = new IntArrayList();
 
     // write log: chunk index << 24 | packed position, and the state it replaced
     private final IntArrayList written = new IntArrayList();
@@ -220,11 +225,59 @@ final class FeatureRegion implements WorldGenLevel {
         return !getBlockState(pos).isAir() && setBlock(pos, AIR, 3, recursion);
     }
 
-    /** Block entities have no contents in a preview; the finished chunk gets their type and position from the blocks. */
+    /**
+     * Block entities have no contents in a preview; the finished chunk gets their type and position from the blocks.
+     * Structures get a new one each time, as filling a chest takes a random number that the next pieces would miss.
+     */
     @Nullable
     @Override
     public BlockEntity getBlockEntity(BlockPos pos) {
-        return null;
+        if (!structures) {
+            return null;
+        }
+        BlockState s = getBlockState(pos);
+        return s.hasBlockEntity() && s.getBlock() instanceof EntityBlock e && FeatureLock.isVanilla(s.getBlock().getClass())
+                ? e.newBlockEntity(pos.immutable(), s) : null;
+    }
+
+    // ---------------------------------------------------------------- structures
+
+    void structures(boolean on) {
+        structures = on;
+        unsettled.clear();
+    }
+
+    /** What a real chunk does with the marked positions when it is finished: fences, stairs, panes and torches join up. */
+    void settleShapes() {
+        for (int n = 0; n < unsettled.size(); n++) {
+            int w = unsettled.getInt(n);
+            int i = w >>> 24;
+            BlockPos p = new BlockPos((cx - 1 + i % 3) * 16 + Overlay.x(w), minY + Overlay.y(w), (cz - 1 + i / 3) * 16 + Overlay.z(w));
+            BlockState now = getBlockState(p);
+            if (!(now.getBlock() instanceof LiquidBlock)) {
+                setBlock(p, Block.updateFromNeighbourShapes(now, this, p), 20);
+            }
+        }
+        unsettled.clear();
+    }
+
+    private void unsettled(BlockPos pos) {
+        int i = index(pos.getX(), pos.getZ());
+        if (structures && i >= 0 && pos.getY() >= minY && pos.getY() < maxY) {
+            unsettled.add(i << 24 | Overlay.pack(pos.getX() & 15, pos.getY() - minY, pos.getZ() & 15));
+        }
+    }
+
+    /** Something asked for the ServerLevel, mostly to make a mob. */
+    static final class NoLevel extends UnsupportedOperationException {
+        NoLevel() {
+            super("no ServerLevel in a preview");
+        }
+    }
+
+    /** For vanilla code that only wants the seed from it (CappedProcessorMixin). */
+    public ServerLevel levelForSeed() {
+        return level;
     }
 
     // ---------------------------------------------------------------- the write log
@@ -338,6 +391,10 @@ final class FeatureRegion implements WorldGenLevel {
     public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean load) {
         int i = index(x << 4, z << 4);
         if (i < 0) {
+            if (structures && hasChunk(x, z)) {
+                // vanilla has a chunk without blocks there; processors look at the whole template, also at what lies outside
+                return new RegionChunk(new ChunkPos(x, z));
+            }
             throw new UnsupportedOperationException("chunk " + x + ", " + z + " is too far from the decorated chunk");
         }
         if (chunks[i] == null) {
@@ -346,10 +403,17 @@ final class FeatureRegion implements WorldGenLevel {
         return chunks[i];
     }
 
+    /** Null (all air) outside the 3 x 3 chunks. */
+    @Nullable
+    private LevelChunkSection[] sectionsOf(ChunkPos pos) {
+        int i = index(pos.getMinBlockX(), pos.getMinBlockZ());
+        return i < 0 ? null : terrain[i].sections;
+    }
+
     /** A chunk of the region for code that goes through the chunk: blocks and heights only. */
     private final class RegionChunk extends ProtoChunk {
         RegionChunk(ChunkPos pos) {
-            super(pos, UpgradeData.EMPTY, terrain[index(pos.getMinBlockX(), pos.getMinBlockZ())].sections, new net.minecraft.world.ticks.ProtoChunkTicks<>(),
+            super(pos, UpgradeData.EMPTY, sectionsOf(pos), new net.minecraft.world.ticks.ProtoChunkTicks<>(),
                     new net.minecraft.world.ticks.ProtoChunkTicks<>(), level, b.biomes, null);
         }
 
@@ -387,7 +451,9 @@ final class FeatureRegion implements WorldGenLevel {
         }
 
         @Override
-        public void markPosForPostprocessing(BlockPos pos) {}
+        public void markPosForPostprocessing(BlockPos pos) {
+            unsettled(inChunk(pos));
+        }
 
         /** Writing to a section directly would change the shared terrain. */
         @Override
@@ -400,7 +466,7 @@ final class FeatureRegion implements WorldGenLevel {
 
     @Override
     public ServerLevel getLevel() {
-        throw new UnsupportedOperationException("no ServerLevel in a preview");
+        throw new NoLevel();
     }
 
     @Override

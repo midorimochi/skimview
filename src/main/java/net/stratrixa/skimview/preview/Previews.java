@@ -59,6 +59,20 @@ public final class Previews {
         public boolean canBuild(ServerLevel level) {
             return supports(level);
         }
+
+        @Override
+        public boolean mayWait(ServerLevel level) {
+            PreviewStore s = existing(level);
+            return s != null && s.builder.structures != null;
+        }
+
+        @Nullable
+        @Override
+        public java.util.concurrent.CompletableFuture<?> prepare(ServerLevel level, ChunkPos pos, int cls) {
+            PreviewStore s = existing(level);
+            BuildPool pool = StandIns.pool();
+            return s == null || pool == null || s.builder.structures == null ? null : s.builder.structures.pending(pos, pool, cls);
+        }
     };
 
     private Previews() {}
@@ -115,9 +129,40 @@ public final class Previews {
                         store(level);
                     }
                 }
+                if (event.getServer().getTickCount() % 20 == 0) {
+                    scout();
+                }
             }
         } catch (Throwable t) {
             logOnce("preview tick failed", t);
+        }
+    }
+
+    /** Where each player was when the structures around it were last looked for. Server thread. */
+    private static final java.util.Map<java.util.UUID, Long> SCOUTED = new java.util.HashMap<>();
+
+    /** Structures around players are found before they take off, one player per second. */
+    private static void scout() {
+        BuildPool pool = StandIns.pool();
+        if (pool == null) {
+            return;
+        }
+        for (Map.Entry<ServerLevel, Optional<PreviewStore>> e : STORES.entrySet()) {
+            PreviewStructures structures = e.getValue().map(s -> s.builder.structures).orElse(null);
+            if (structures == null) {
+                continue;
+            }
+            for (net.minecraft.server.level.ServerPlayer p : e.getKey().players()) {
+                long at = p.chunkPosition().toLong() ^ e.getKey().dimension().hashCode();
+                Long last = SCOUTED.get(p.getUUID());
+                if (p.tickCount > WARM_UP_AFTER_TICKS && (last == null || last != at)) {
+                    int view = Math.min(e.getKey().getServer().getPlayerList().getViewDistance(), p.requestedViewDistance());
+                    if (structures.scout(p.chunkPosition(), view + PreviewStructures.REACH + 2, pool)) {
+                        SCOUTED.put(p.getUUID(), at);
+                    }
+                    break;
+                }
+            }
         }
     }
 
@@ -128,8 +173,10 @@ public final class Previews {
         }
         STORES.clear();
         warmUpWaiting.clear();
+        SCOUTED.clear();
         LOGGED.clear();
         PreviewVegetation.forgetDisabled();
+        PreviewStructures.forgetDisabled();
         QUEUED.set(0);
         if (sourceSet) {
             sourceSet = false;
@@ -162,8 +209,7 @@ public final class Previews {
         if (s == null) {
             PreviewStore made = null;
             try {
-                PreviewBuilder b = PreviewBuilder.create(level,
-                        net.stratrixa.skimview.Features.endCityLock() ? Config.PREVIEW_STRUCTURES.get() : List.of());
+                PreviewBuilder b = PreviewBuilder.create(level, Config.PREVIEW_STRUCTURES.get());
                 if (b != null) {
                     PreviewVegetation veg = null;
                     try {
@@ -184,7 +230,7 @@ public final class Previews {
             SkimView.LOGGER.info("skimview: preview terrain for {}: {}", level.dimension().location(),
                     made == null ? "not possible (generator is not noise based)"
                             : (made.builder.slices ? "surface slices" : "full height")
-                            + (made.builder.structures != null ? ", with structures" : "")
+                            + (made.builder.structures != null && made.vegetation != null ? ", with structures (" + made.builder.structures.summary() + ")" : "")
                             + (made.withVegetation() ? ", with vegetation" : ""));
         }
         return s.orElse(null);
@@ -317,6 +363,8 @@ public final class Previews {
         sent = 0;
         PreviewVegetation.QUICK.set(0);
         PreviewVegetation.QUICK_MISSING.set(0);
+        PreviewVegetation.QUICK_NO_START.set(0);
+        PreviewStructures.resetStats();
     }
 
     public static List<String> statusLines() {
@@ -342,6 +390,9 @@ public final class Previews {
             lines.add(String.format("preview vegetation on: built at once for the server thread %d (trees of a neighbour not ready in %d),"
                             + " features left out %d%s", PreviewVegetation.QUICK.get(), PreviewVegetation.QUICK_MISSING.get(), off.size(),
                     off.isEmpty() ? "" : " " + off));
+        }
+        if (STORES.values().stream().anyMatch(s -> s.isPresent() && s.get().builder.structures != null)) {
+            lines.add(PreviewStructures.statusLine() + "; built for the server thread before a structure was known " + PreviewVegetation.QUICK_NO_START.get());
         }
         return lines;
     }

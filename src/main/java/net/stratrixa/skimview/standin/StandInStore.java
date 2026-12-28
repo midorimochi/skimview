@@ -181,14 +181,54 @@ final class StandInStore {
         entry.shared = started != null;
         put(key, entry, capacity);
         read.whenComplete((opt, err) -> {
-            try {
-                pool.submit(b);
-            } catch (Throwable t) {
-                // rejected while stopping; nobody will wait for it
-                b.cancel();
+            if (fallback != null && opt != null && opt.isEmpty() && fallback.mayWait(level)) {
+                submit(new Prepare(b, cls)); // this may be the server thread: it only queues one job
+            } else {
+                submit(b);
             }
         });
         return true;
+    }
+
+    /** Orders what a build would wait for, and queues the build after it. */
+    private final class Prepare extends BuildPool.Job {
+        private final Build build;
+
+        Prepare(Build build, int cls) {
+            super(cls, Double.NEGATIVE_INFINITY, pool.nextSeq());
+            this.build = build;
+        }
+
+        @Override
+        protected void compute() {
+            CompletableFuture<?> first = null;
+            if (build.isWaiting()) { // else the server thread has made it already
+                try {
+                    first = fallback.prepare(level, new ChunkPos(build.key), wantedClass());
+                } catch (Throwable t) {
+                    StandIns.logOnce("preparing a stand-in chunk failed", t);
+                }
+            }
+            if (first == null) {
+                submit(build);
+            } else {
+                first.whenComplete((v, e) -> submit(build));
+            }
+        }
+
+        @Override
+        protected void onCancelled() {
+            build.cancel();
+        }
+    }
+
+    private void submit(BuildPool.Job b) {
+        try {
+            pool.submit(b);
+        } catch (Throwable t) {
+            // rejected while stopping; nobody will wait for it
+            b.cancel();
+        }
     }
 
     /**

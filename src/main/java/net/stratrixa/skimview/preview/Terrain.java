@@ -10,7 +10,7 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Heightmap;
 
 /**
- * The bare terrain of a preview chunk: biomes, noise, surface and structures, before any feature (no snow layer yet).
+ * The bare terrain of a preview chunk: biomes, noise and surface, before any structure or feature (no snow layer yet).
  * Never changed after it is made (unless one build owns it alone).
  */
 final class Terrain {
@@ -18,7 +18,8 @@ final class Terrain {
     static final int KINDS = 4;
 
     final LevelChunkSection[] sections;
-    final List<PreviewBuilder.BlockEntityAt> blockEntities;
+    /** The structure starts that reach into the chunk, in the order they are placed. */
+    final List<PreviewStructures.Start> structures;
     final int computedMinY;
     final int computedTop;
     final int retries;
@@ -28,10 +29,10 @@ final class Terrain {
     /** Biomes of the computed sections. Null like heights. */
     final Set<Holder<Biome>> biomes;
 
-    Terrain(LevelChunkSection[] sections, List<PreviewBuilder.BlockEntityAt> blockEntities, int computedMinY, int computedTop, int retries,
+    Terrain(LevelChunkSection[] sections, List<PreviewStructures.Start> structures, int computedMinY, int computedTop, int retries,
             boolean ocean, int[][] heights, Set<Holder<Biome>> biomes) {
         this.sections = sections;
-        this.blockEntities = blockEntities;
+        this.structures = structures;
         this.computedMinY = computedMinY;
         this.computedTop = computedTop;
         this.retries = retries;

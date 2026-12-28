@@ -211,6 +211,11 @@ public final class BuildPool {
             }
         }
 
+        /** The best class asked for so far. */
+        public final int wantedClass() {
+            return wantCls;
+        }
+
         /** @return true if the caller now owns the job and must run {@link #compute()} */
         public final boolean claim() {
             return state.compareAndSet(0, 1);

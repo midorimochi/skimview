@@ -38,6 +38,7 @@ public final class Features {
     private static volatile boolean loadRadius;
     private static volatile boolean standIns;
     private static volatile boolean endCityLock;
+    private static volatile boolean structureLock;
     /** getChunk has none of the injection points we know: look at each call from its start (a little slower). */
     public static volatile boolean chunkHookAtHead;
     /** The same for the check that keeps preview features away from real chunks (PreviewChunkGuardMixin). */
@@ -98,6 +99,11 @@ public final class Features {
         return endCityLock;
     }
 
+    /** A mod's structures can be made and placed for previews apart from real generation (see FeatureLock). */
+    public static boolean structureLock() {
+        return structureLock;
+    }
+
     public static boolean readAroundChunkStorage() {
         return readAroundChunkStorage;
     }
@@ -149,6 +155,10 @@ public final class Features {
             SkimView.LOGGER.warn("skimview: movement packets cannot be seen; the speed of players is taken once per server tick.");
         }
         endCityLock = called("net.minecraft.world.level.levelgen.structure.structures.EndCityPieces", "oneAtATime");
+        List<String> missStructures = missing(new String[][] {
+                {"net.minecraft.world.level.levelgen.structure.Structure", "layoutApart"},
+                {"net.minecraft.world.level.levelgen.structure.StructureStart", "placeApart"}});
+        structureLock = missStructures.isEmpty();
         loadRadius = missRadius.isEmpty();
         standIns = missStandIn.isEmpty();
         resolved = true;
@@ -179,6 +189,10 @@ public final class Features {
         }
         if (!endCityLock) {
             SkimView.LOGGER.warn("skimview: EndCityPieces could not be locked; end cities are left out of the preview terrain.");
+        }
+        if (!structureLock) {
+            SkimView.LOGGER.warn("skimview: another mod changed the structure code (missing: {}). Structures with code of other mods and jungle temples are left out of"
+                    + " the preview terrain.", missStructures);
         }
         if (modLoaded("chunkopt")) {
             readAroundChunkStorage = true;

@@ -238,6 +238,7 @@ public final class SkimView {
                                                 .executes(c -> disktest(c, IntegerArgumentType.getInteger(c, "radius")))))))
                 .then(PreviewCommands.previewtest())
                 .then(PreviewCommands.compare())
+                .then(PreviewCommands.structures())
                 .then(Commands.literal("selftest")
                         .then(Commands.argument("x", IntegerArgumentType.integer())
                                 .then(Commands.argument("z", IntegerArgumentType.integer())
