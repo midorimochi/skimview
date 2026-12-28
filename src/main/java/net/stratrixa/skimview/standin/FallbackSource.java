@@ -19,9 +19,14 @@ public interface FallbackSource {
         return true;
     }
 
+    /** True if a build in this level can depend on work of other threads ({@link #prepare}). Any thread. */
+    default boolean mayWait(ServerLevel level) {
+        return false;
+    }
+
     /**
      * What {@link #build} would have to wait for in this place. A build that is prepared ahead of time goes to the pool
-     * after it, so that no worker waits. Any thread; must be quick.
+     * after it, so that no worker waits. Called on a worker, if {@link #mayWait}.
      *
      * @param cls the class of the build (see {@link BuildPool})
      * @return null if there is nothing to wait for

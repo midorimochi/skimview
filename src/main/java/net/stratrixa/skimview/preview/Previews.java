@@ -60,6 +60,12 @@ public final class Previews {
             return supports(level);
         }
 
+        @Override
+        public boolean mayWait(ServerLevel level) {
+            PreviewStore s = existing(level);
+            return s != null && s.builder.structures != null;
+        }
+
         @Nullable
         @Override
         public java.util.concurrent.CompletableFuture<?> prepare(ServerLevel level, ChunkPos pos, int cls) {
