@@ -16,12 +16,14 @@ import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.StructureManager;
@@ -46,6 +48,7 @@ import net.minecraft.world.level.levelgen.structure.pieces.PiecesContainer;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 import net.minecraft.world.level.levelgen.structure.structures.EndCityStructure;
 import net.minecraft.world.level.levelgen.structure.structures.JigsawStructure;
+import net.minecraft.world.level.levelgen.structure.structures.OceanMonumentStructure;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.stratrixa.skimview.Features;
 import net.stratrixa.skimview.SkimView;
@@ -66,7 +69,7 @@ public final class PreviewStructures {
     /** Same reach as ChunkGenerator.createReferences. */
     private static final int REACH = 8;
     /** How many chunks further than needed starts are made in advance. */
-    private static final int AHEAD = 6;
+    private static final int AHEAD = 10;
     /** Start chunks remembered (most hold nothing). */
     private static final int CACHE_LIMIT = 1 << 16;
     /** Steps that nobody sees from above: structures of these steps are left out. */
@@ -479,9 +482,31 @@ public final class PreviewStructures {
         static final Made UNKNOWN = new Made(null, true);
     }
 
+    /**
+     * An ocean monument looks at more than 3000 biome positions around it, and one that is not sea is enough to say no
+     * (OceanMonumentStructure.findGenerationPoint). Some of the same positions first: on land that is the answer already.
+     */
+    private boolean seaAt(ChunkPos pos) {
+        int x = pos.getBlockX(9);
+        int z = pos.getBlockZ(9);
+        int y = QuartPos.fromBlock(gen.getSeaLevel());
+        for (int n = 0; n < 5; n++) {
+            int dx = n == 0 ? 0 : (n & 1) == 0 ? 28 : -28;
+            int dz = n == 0 ? 0 : n < 3 ? 28 : -28;
+            if (!gen.getBiomeSource().getNoiseBiome(QuartPos.fromBlock(x + dx), y, QuartPos.fromBlock(z + dz), random.sampler())
+                    .is(BiomeTags.REQUIRED_OCEAN_MONUMENT_SURROUNDING)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private Made generate(Info i, ChunkPos pos) {
         if (DISABLED.containsKey(i.id)) {
             return Made.UNKNOWN;
+        }
+        if (i.structure.getClass() == OceanMonumentStructure.class && !seaAt(pos)) {
+            return Made.NONE;
         }
         long t0 = System.nanoTime();
         StructureStart s;
