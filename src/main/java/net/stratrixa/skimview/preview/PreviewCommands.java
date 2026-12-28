@@ -716,7 +716,7 @@ public final class PreviewCommands {
         return n == 0 ? 0.0 : 100.0 * a / n;
     }
 
-    private static String top(Object2IntOpenHashMap<String> m) {
+    static String top(Object2IntOpenHashMap<String> m) {
         return m.object2IntEntrySet().stream().sorted((a, b) -> Integer.compare(b.getIntValue(), a.getIntValue())).limit(8)
                 .map(e -> e.getKey() + "=" + e.getIntValue()).collect(Collectors.joining(", "));
     }

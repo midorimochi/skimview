@@ -595,7 +595,7 @@ public final class PreviewBuilder {
         BitSet emptyBlock = new BitSet();
         List<byte[]> blockArrays = new ArrayList<>();
         if (light) {
-            PreviewLight.Result lit = PreviewLight.compute(this, sections, topSection, around);
+            PreviewLight.Result lit = PreviewLight.compute(this, sections, topSection, heights[0], around); // WORLD_SURFACE
             int lightSections = Math.min(sectionsCount, topSection + 2);
             if (skyLight) {
                 emptySky.set(0);

@@ -1,5 +1,6 @@
 package net.stratrixa.skimview.preview;
 
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -98,8 +99,35 @@ final class LightCompare {
         }
         List<String> lines = new ArrayList<>();
         lines.add("LIGHT " + c.text());
+        lines.add(giving());
         lines.add(rules());
         return lines;
+    }
+
+    /** Which blocks that give light are only in the real chunks or only in the previews (above the lowest computed Y). */
+    private String giving() {
+        Object2IntOpenHashMap<String> missing = new Object2IntOpenHashMap<>();
+        Object2IntOpenHashMap<String> extra = new Object2IntOpenHashMap<>();
+        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        prev.forEach((key, pc) -> {
+            ChunkPos p = new ChunkPos(key);
+            LevelChunk rc = real.get(key);
+            for (int y = Math.max(pc.computedMinY, b.levelMinY); y < b.levelMinY + (rc.getHighestFilledSectionIndex() + 1) * 16; y++) {
+                for (int col = 0; col < 256; col++) {
+                    BlockState r = rc.getBlockState(at.set(p.getMinBlockX() + (col & 15), y, p.getMinBlockZ() + (col >> 4)));
+                    BlockState q = PreviewCommands.block(b, pc, col & 15, y, col >> 4);
+                    if ((LightCodes.of(r) & 0xF0) != (LightCodes.of(q) & 0xF0)) {
+                        if ((LightCodes.of(r) & 0xF0) != 0) {
+                            missing.addTo(PreviewCommands.name(r), 1);
+                        }
+                        if ((LightCodes.of(q) & 0xF0) != 0) {
+                            extra.addTo(PreviewCommands.name(q), 1);
+                        }
+                    }
+                }
+            }
+        });
+        return "LIGHT given only by real blocks: " + PreviewCommands.top(missing) + "; only by preview blocks: " + PreviewCommands.top(extra);
     }
 
     /** {@link PreviewLight} on the real blocks: the light must come out as the real one, block for block. */
@@ -120,7 +148,7 @@ final class LightCompare {
                 around[i] = new Terrain(real.get(ChunkPos.asLong(p.x + i % 3 - 1, p.z + i / 3 - 1)).getSections(), List.of(), 0, 0, 0, false, null, null);
             }
             int top = rc.getHighestFilledSectionIndex();
-            PreviewLight.Result lit = PreviewLight.compute(b, rc.getSections(), top, new PreviewLight.Around(around, nothing));
+            PreviewLight.Result lit = PreviewLight.compute(b, rc.getSections(), top, null, new PreviewLight.Around(around, nothing));
             for (int y = 0; y < (top + 1) * 16; y++) {
                 for (int col = 0; col < 256; col++) {
                     at.set(p.getMinBlockX() + (col & 15), b.levelMinY + y, p.getMinBlockZ() + (col >> 4));

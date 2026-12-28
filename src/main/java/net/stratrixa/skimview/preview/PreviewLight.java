@@ -71,8 +71,10 @@ final class PreviewLight {
     /** Blocks whose light still has to spread, by its level. */
     private final int[][] waiting = new int[16][256];
     private final int[] waitingCount = new int[16];
-    private final byte[] column = new byte[LAYER];
-    private final int[] values = new int[4096];
+    /** Per column the index its layer starts at: of its highest block, of the first below full sky light, of the first dark (or useless) one. */
+    private final int[] start = new int[LAYER];
+    private final int[] open = new int[LAYER];
+    private final int[] lit = new int[LAYER];
     private char[] palette = new char[256];
     /** End of the layers in use. */
     private int to;
@@ -82,15 +84,16 @@ final class PreviewLight {
     /**
      * @param sections the finished blocks of the chunk
      * @param top      its highest section with a block, -1 if there is none
+     * @param surface  the first Y above the highest block, by column (x + z * 16); null if not known
      */
-    static Result compute(PreviewBuilder b, LevelChunkSection[] sections, int top, @Nullable Around around) {
+    static Result compute(PreviewBuilder b, LevelChunkSection[] sections, int top, @Nullable int[] surface, @Nullable Around around) {
         long t0 = System.nanoTime();
-        Result r = SCRATCH.get().run(b.skyLight, sections, top, around);
+        Result r = SCRATCH.get().run(b, sections, top, surface, around);
         NANOS.add(System.nanoTime() - t0);
         return r;
     }
 
-    private Result run(boolean skyLight, LevelChunkSection[] sections, int top, @Nullable Around around) {
+    private Result run(PreviewBuilder b, LevelChunkSection[] sections, int top, @Nullable int[] surface, @Nullable Around around) {
         int count = sections.length;
         byte[][] sky = new byte[count][];
         byte[][] block = new byte[count][];
@@ -103,7 +106,7 @@ final class PreviewLight {
         // the sections to look at
         int high;
         int low;
-        if (skyLight) {
+        if (b.skyLight) {
             high = top;
             for (int i = 0; i < 9; i++) {
                 if (i != 4 && chunks[i] != null) {
@@ -164,8 +167,12 @@ final class PreviewLight {
             giving |= read(i, chunks[i], low, high, around) ? 1 << i : 0;
         }
 
-        if (skyLight) {
+        if (b.skyLight) {
             Arrays.fill(light, 0, size, (byte) 0);
+            for (int i = 0; i < 9; i++) {
+                Terrain t = around == null ? null : around.terrain[i];
+                surface(i, i == 4 ? surface : t == null || t.heights == null ? null : t.heights[0], b.levelMinY, high, around);
+            }
             shine();
             spread();
             int last = Math.min(high, top + 1);
@@ -175,6 +182,7 @@ final class PreviewLight {
         }
         if (giving != 0) {
             Arrays.fill(light, 0, size, (byte) 0);
+            Arrays.fill(open, 0);
             glow(giving);
             spread();
             for (int s = low; s <= high; s++) {
@@ -221,8 +229,9 @@ final class PreviewLight {
                 continue;
             }
             PalettedContainer.Data<BlockState> d = sections[s].getStates().data;
-            d.storage().unpack(values);
-            int n = d.configuration().bits() < 9 ? d.palette().getSize() : 0; // else the values are the global ids
+            int bits = d.configuration().bits();
+            boolean global = bits >= 9; // the values are the ids of all blocks
+            int n = global ? 0 : d.palette().getSize();
             if (palette.length < n) {
                 palette = new char[n];
             }
@@ -230,19 +239,29 @@ final class PreviewLight {
                 palette[p] = LightCodes.of(d.palette().valueFor(p));
                 gives |= (palette[p] & 0xF0) != 0;
             }
-            int v = 0;
-            for (int y = 0; y < 16; y++) {
-                for (int z = 0; z < 16; z++) {
-                    int at = base + (15 - y) * LAYER + z * SIDE;
-                    for (int x = 0; x < 16; x++, v++) {
-                        char c;
-                        if (n > 0) {
-                            c = palette[values[v]];
-                        } else {
-                            c = LightCodes.ofId(values[v]);
-                            gives |= (c & 0xF0) != 0;
-                        }
-                        codes[at + x] = c;
+            bits = d.storage().getBits();
+            long[] raw = d.storage().getRaw();
+            int perLong = 64 / bits;
+            long mask = (1L << bits) - 1;
+            int row = 0;
+            int at = base + 15 * LAYER;
+            int x = 0;
+            for (long l : raw) {
+                for (int k = 0; k < perLong && row < 256; k++) {
+                    int v = (int) (l & mask);
+                    l >>>= bits;
+                    char c;
+                    if (global) {
+                        c = LightCodes.ofId(v);
+                        gives |= (c & 0xF0) != 0;
+                    } else {
+                        c = palette[v];
+                    }
+                    codes[at + x] = c;
+                    if (++x == 16) {
+                        x = 0;
+                        row++;
+                        at = base + (15 - (row >> 4)) * LAYER + (row & 15) * SIDE;
                     }
                 }
             }
@@ -272,78 +291,78 @@ final class PreviewLight {
 
     // ---------------------------------------------------------------- light
 
-    /** Sky light straight down, and every place where it goes on sideways. */
-    private void shine() {
-        Arrays.fill(column, (byte) 15);
-        boolean open = true;
-        for (int base = 0; base < to; base += LAYER) {
-            if (base % SECTION == 0 && open && clear(base)) {
-                Arrays.fill(light, base, base + SECTION, (byte) 15);
-                base += SECTION - LAYER;
-                continue;
-            }
-            boolean any = false;
-            open = true;
-            for (int z = FIRST; z <= LAST; z++) {
-                for (int col = z * SIDE + FIRST, end = z * SIDE + LAST; col <= end; col++) {
-                    int l = column[col];
-                    if (l == 0) {
-                        open = false;
-                        continue;
-                    }
-                    int i = base + col;
-                    char c = codes[i];
-                    char above = base == 0 ? 0 : codes[i - LAYER];
-                    if (l != 15 || c != 0 || above > 0xFF) {
-                        int opacity = c & 15;
-                        l = opacity == 0 ? l == 15 ? 15 : l - 1 : Math.max(0, l - opacity);
-                        if (l > 0 && (c | above) > 0xFF && LightCodes.closed(above, c, DOWN)) {
-                            l = 0;
-                        }
-                        column[col] = (byte) l;
-                    }
-                    light[i] = (byte) l;
-                    any |= l > 0;
-                    open &= l == 15;
-                }
-            }
-            if (!any) {
-                break;
-            }
-            if (open) {
-                continue;
-            }
-            for (int z = FIRST; z <= LAST; z++) {
-                for (int col = z * SIDE + FIRST, end = z * SIDE + LAST; col <= end; col++) {
-                    int l = column[col];
-                    if (col < end) {
-                        int e = column[col + 1];
-                        if (l > e + 1) {
-                            step(base + col, base + col + 1, EAST, l);
-                        } else if (e > l + 1) {
-                            step(base + col + 1, base + col, WEST, e);
-                        }
-                    }
-                    if (z < LAST) {
-                        int s = column[col + SIDE];
-                        if (l > s + 1) {
-                            step(base + col, base + col + SIDE, SOUTH, l);
-                        } else if (s > l + 1) {
-                            step(base + col + SIDE, base + col, NORTH, s);
-                        }
-                    }
+    /** Where the highest block of each column of chunk {@code i} is; too high does no harm. */
+    private void surface(int i, @Nullable int[] heights, int minY, int high, @Nullable Around around) {
+        int corner = i / 3 * 16 * SIDE + i % 3 * 16;
+        int highest = (high << 4) + 15;
+        for (int col = 0; col < 256; col++) {
+            start[corner + (col >> 4) * SIDE + (col & 15)] = heights == null ? 0 : (highest - (heights[col] - minY - 1)) * LAYER;
+        }
+        for (int j = 0; i != 4 && heights != null && j < 9; j++) {
+            int target = target(j, i);
+            int[] pos = target < 0 ? null : around.overlays.get(j).pos()[target];
+            for (int k = 0; pos != null && k < pos.length; k++) {
+                if (around.overlays.get(j).light()[target][k] != 0) {
+                    int col = corner + Overlay.z(pos[k]) * SIDE + Overlay.x(pos[k]);
+                    start[col] = Math.min(start[col], (highest - Overlay.y(pos[k])) * LAYER);
                 }
             }
         }
     }
 
-    private boolean clear(int base) {
-        for (int i = base - (base == 0 ? 0 : LAYER); i < base + SECTION; i++) {
-            if (codes[i] != 0) {
-                return false;
+    /** Sky light straight down, and every place where it goes on sideways. */
+    private void shine() {
+        for (int z = FIRST; z <= LAST; z++) {
+            for (int col = z * SIDE + FIRST, end = z * SIDE + LAST; col <= end; col++) {
+                int l = 15;
+                char above = 0;
+                int i = start[col] + col;
+                open[col] = to;
+                while (i < to) {
+                    char c = codes[i];
+                    int opacity = c & 15;
+                    int n = opacity > 0 ? l - opacity : l == 15 ? 15 : l - 1;
+                    if (n > 0 && (c | above) > 0xFF && LightCodes.closed(above, c, DOWN)) {
+                        n = 0;
+                    }
+                    if (l == 15 && n < 15) {
+                        open[col] = i - col;
+                    }
+                    if (n <= DISTANCE[col]) {
+                        break; // dark, or too far away to matter
+                    }
+                    l = n;
+                    if (l < 15) {
+                        light[i] = (byte) l;
+                    }
+                    above = c;
+                    i += LAYER;
+                }
+                lit[col] = Math.min(to, i - col);
             }
         }
-        return true;
+        for (int z = FIRST; z <= LAST; z++) {
+            for (int col = z * SIDE + FIRST, end = z * SIDE + LAST; col <= end; col++) {
+                if (col < end) {
+                    sideways(col, col + 1, EAST);
+                    sideways(col + 1, col, WEST);
+                }
+                if (z < LAST) {
+                    sideways(col, col + SIDE, SOUTH);
+                    sideways(col + SIDE, col, NORTH);
+                }
+            }
+        }
+    }
+
+    /** The straight light of column a goes into the darker blocks of column b next to it. */
+    private void sideways(int a, int b, int direction) {
+        for (int base = open[b]; base < lit[a]; base += LAYER) {
+            int l = base < open[a] ? 15 : light[base + a];
+            if (l > light[base + b] + 1) {
+                step(base + a, base + b, direction, l);
+            }
+        }
     }
 
     /** The blocks that give light. */
@@ -394,7 +413,8 @@ final class PreviewLight {
     private void step(int i, int next, int direction, int l) {
         char c = codes[next];
         int n = l - Math.max(1, c & 15);
-        if (n <= light[next] || n <= DISTANCE[next % LAYER]) {
+        int col = next % LAYER;
+        if (n <= light[next] || n <= DISTANCE[col] || next < open[col]) {
             return;
         }
         if ((c | codes[i]) > 0xFF && LightCodes.closed(codes[i], c, direction)) {
@@ -420,10 +440,11 @@ final class PreviewLight {
         byte[] out = null;
         boolean bright = true;
         for (int y = 0; y < 16; y++) {
+            int layer = base + (15 - y) * LAYER;
             for (int z = 0; z < 16; z++) {
-                int at = base + (15 - y) * LAYER + (16 + z) * SIDE + 16;
-                for (int x = 0; x < 16; x += 2) {
-                    int v = light[at + x] | light[at + x + 1] << 4;
+                int col = (16 + z) * SIDE + 16;
+                for (int x = 0; x < 16; x += 2, col += 2) {
+                    int v = (layer < open[col] ? 15 : light[layer + col]) | (layer < open[col + 1] ? 15 : light[layer + col + 1]) << 4;
                     if (v != 0) {
                         if (out == null) {
                             out = new byte[2048];
