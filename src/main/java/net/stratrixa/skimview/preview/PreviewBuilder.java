@@ -425,6 +425,10 @@ public final class PreviewBuilder {
                 gen.doFill(Blender.empty(), noStructures, random, proto, cellMin, cells);
             } finally {
                 for (LevelChunkSection s : held) {
+                    // Noisium with Lithium: doFill writes the blocks without counting them; its caller, not used here, counts
+                    if (s.hasOnlyAir() && s.getStates().maybeHas(state -> !state.isAir())) {
+                        s.recalcBlockCounts();
+                    }
                     s.release();
                 }
             }
