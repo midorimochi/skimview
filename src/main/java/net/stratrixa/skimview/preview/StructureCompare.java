@@ -65,7 +65,7 @@ final class StructureCompare {
     }
 
     /** Server thread: the real chunks are loaded. */
-    static List<String> run(PreviewStore store, List<PreviewChunk> prev, List<LevelChunk> real) {
+    static List<String> run(PreviewStore store, List<PreviewChunk> prev, List<LevelChunk> real, LightCompare light) {
         ServerLevel level = store.level;
         PreviewStructures ps = store.builder.structures;
         Map<Long, PreviewChunk> prevAt = new HashMap<>();
@@ -137,6 +137,7 @@ final class StructureCompare {
                     + "; " + ground(store.builder, prevAt, realAt, a) + "; wrong (real<-preview): "
                     + wrong.object2IntEntrySet().stream().sorted((x, y) -> y.getIntValue() - x.getIntValue()).limit(5)
                     .map(w -> w.getKey() + "=" + w.getIntValue()).collect(Collectors.joining(", ")));
+            lines.add("  LIGHT " + e.getKey() + ": " + light.around(b.stream().map(StructurePiece::getBoundingBox).toList()));
         }
         if (lines.size() > MAX_LINES) {
             lines.subList(MAX_LINES, lines.size()).clear();

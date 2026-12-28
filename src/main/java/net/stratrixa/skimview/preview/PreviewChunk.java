@@ -85,6 +85,25 @@ public final class PreviewChunk {
         return beTypes.length;
     }
 
+    /** For compare: the sky light the client shows here, y counted from the bottom of the dimension. */
+    int skyLight(int lx, int y, int lz) {
+        int s = (y >> 4) + 1;
+        if (skyMask.get(s)) {
+            return nibble(skyArrays.get(skyMask.get(0, s).cardinality()), lx, y & 15, lz);
+        }
+        return s > skyMask.length() - 1 ? 15 : 0;
+    }
+
+    /** For compare: the block light the client shows here. */
+    int blockLight(int lx, int y, int lz) {
+        return 0;
+    }
+
+    private static int nibble(byte[] data, int lx, int ly, int lz) {
+        int i = ly << 8 | lz << 4 | lx;
+        return data[i >> 1] >> (i & 1) * 4 & 15;
+    }
+
     /** A packet and its encoded size. */
     public record Packet(ClientboundLevelChunkWithLightPacket packet, int bytes) {}
 

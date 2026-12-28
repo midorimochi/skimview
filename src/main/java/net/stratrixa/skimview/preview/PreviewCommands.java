@@ -572,8 +572,10 @@ public final class PreviewCommands {
             List<PreviewChunk> withTrees = new ArrayList<>();
             vf.forEach(f -> withTrees.add(f.join()));
             lines.addAll(compareVegetation(b, withTrees, real));
+            LightCompare light = new LightCompare(store, withTrees, real);
+            lines.addAll(light.all());
             if (b.structures != null) {
-                lines.addAll(StructureCompare.run(store, withTrees, real));
+                lines.addAll(StructureCompare.run(store, withTrees, real, light));
             }
         }
         if (b.slices) {
