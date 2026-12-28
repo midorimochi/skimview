@@ -172,6 +172,7 @@ public final class StandIns {
         neverReadyUnloads = 0;
         server = srv;
         pool = new BuildPool(Tuning.previewThreads(), Config.WORKER_NICE.get());
+        EarlyClasses.load(pool);
         if (Features.foreignChunkSystem()) {
             RegionReads.start();
         }

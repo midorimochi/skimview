@@ -115,6 +115,22 @@ final class PreviewVegetation {
 
     private static final class Part<T> extends CompletableFuture<T> {
         final AtomicBoolean taken = new AtomicBoolean();
+        /** The thread that computes it. */
+        @Nullable
+        volatile Thread maker;
+
+        /**
+         * Waits for the thread that has it. A worker of low priority (it builds something that is only looked at) goes on at
+         * normal priority for one that is not: the server thread, or a worker on the ground next to a player. The pool sets
+         * the priority again for its next job.
+         */
+        T await() {
+            Thread t = maker;
+            if (!isDone() && t != null && t.getPriority() < Thread.NORM_PRIORITY && Thread.currentThread().getPriority() >= Thread.NORM_PRIORITY) {
+                t.setPriority(Thread.NORM_PRIORITY);
+            }
+            return join();
+        }
     }
 
     /** An LRU of parts, finished or being computed. */
@@ -159,6 +175,7 @@ final class PreviewVegetation {
         /** Computes the part on this thread unless another thread has it. */
         void computeIfFree(long key, Part<T> p, Function<ChunkPos, T> make) {
             if (!p.isDone() && p.taken.compareAndSet(false, true)) {
+                p.maker = Thread.currentThread();
                 try {
                     p.complete(make.apply(new ChunkPos(key)));
                 } catch (Throwable t) {
@@ -181,7 +198,7 @@ final class PreviewVegetation {
         }
         List<T> out = new ArrayList<>(9);
         for (Part<T> p : list) {
-            out.add(p.join());
+            out.add(p.await());
         }
         return out;
     }
@@ -254,7 +271,7 @@ final class PreviewVegetation {
         long key = pos.toLong();
         Part<Terrain> p = terrains.get(key);
         terrains.computeIfFree(key, p, this::makeTerrain);
-        return p.join();
+        return p.await();
     }
 
     private Terrain makeTerrain(ChunkPos pos) {
