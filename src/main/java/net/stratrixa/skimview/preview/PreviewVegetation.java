@@ -202,12 +202,18 @@ final class PreviewVegetation {
     PreviewChunk build(ChunkPos pos) {
         long t0 = System.nanoTime();
         List<Overlay> around = around(overlays, pos.x, pos.z, this::overlay);
-        return merge(pos, terrain(pos), around, t0);
+        Terrain[] terrain = new Terrain[9];
+        for (int i = 0; i < 9; i++) {
+            // the overlays needed them, so they are there unless the cache is too small
+            terrain[i] = i == 4 ? terrain(pos) : terrains.finished(ChunkPos.asLong(pos.x + i % 3 - 1, pos.z + i / 3 - 1));
+        }
+        return merge(pos, terrain[4], around, new PreviewLight.Around(terrain, around), t0);
     }
 
     /**
      * For the server thread, which must not compute 9 overlays or wait for them: own terrain (computed here or waited for,
-     * if a worker is at it) plus the overlays that are finished. Trees of the others are missing.
+     * if a worker is at it) plus the overlays that are finished. Trees of the others are missing. No light: the client
+     * never gets this one.
      */
     PreviewChunk buildQuick(ChunkPos pos) {
         long t0 = System.nanoTime();
@@ -222,7 +228,7 @@ final class PreviewVegetation {
         if (missing > 0) {
             QUICK_MISSING.incrementAndGet();
         }
-        return merge(pos, quickTerrain(pos), around, t0);
+        return merge(pos, quickTerrain(pos), around, null, t0);
     }
 
     /**
@@ -259,7 +265,7 @@ final class PreviewVegetation {
         return t;
     }
 
-    private PreviewChunk merge(ChunkPos pos, Terrain t, List<Overlay> around, long t0) {
+    private PreviewChunk merge(ChunkPos pos, Terrain t, List<Overlay> around, @Nullable PreviewLight.Around lit, long t0) {
         long m0 = System.nanoTime();
         LevelChunkSection[] sections = t.sections.clone();
         boolean[] owned = new boolean[sections.length];
@@ -305,7 +311,7 @@ final class PreviewVegetation {
                 return !s.hasBlockEntity() || !be.type().isValid(s) || !seen.add(new BlockPos(be.x(), be.y(), be.z()));
             });
         }
-        PreviewChunk done = b.finish(pos, t, sections, owned, blockEntities, t0);
+        PreviewChunk done = b.finish(pos, t, sections, owned, blockEntities, lit != null, lit, t0);
         COST[4].increment();
         COST[5].add(System.nanoTime() - m0);
         return done;

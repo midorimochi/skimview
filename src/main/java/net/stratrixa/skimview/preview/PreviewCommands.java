@@ -176,6 +176,7 @@ public final class PreviewCommands {
         for (var a : PreviewBuilder.PHASE) {
             a.reset();
         }
+        PreviewLight.NANOS.reset();
         long t0 = System.nanoTime();
         int retries = 0;
         int ocean = 0;
@@ -189,9 +190,10 @@ public final class PreviewCommands {
         double one = (System.nanoTime() - t0) / 1e9;
         lines.add(String.format("1 thread: %.2f s = %.0f chunks/s (%.2f ms each); slice widened in %d, sea-only %d, computed sections avg %.1f",
                 one, n / one, one * 1000 / n, retries, ocean, (double) sections / n));
-        lines.add(String.format("  per chunk: estimate %.2f ms (%.0f density evaluations), biomes %.2f, noise %.2f, surface %.2f, heightmaps/light/encode %.2f ms",
+        lines.add(String.format("  per chunk: estimate %.2f ms (%.0f density evaluations), biomes %.2f, noise %.2f, surface %.2f, heightmaps/light/encode %.2f ms (light %.2f)",
                 PreviewBuilder.PHASE[0].sum() / 1e6 / n, PreviewBuilder.PHASE[5].sum() / (double) n, PreviewBuilder.PHASE[1].sum() / 1e6 / n,
-                PreviewBuilder.PHASE[2].sum() / 1e6 / n, PreviewBuilder.PHASE[3].sum() / 1e6 / n, PreviewBuilder.PHASE[4].sum() / 1e6 / n));
+                PreviewBuilder.PHASE[2].sum() / 1e6 / n, PreviewBuilder.PHASE[3].sum() / 1e6 / n, PreviewBuilder.PHASE[4].sum() / 1e6 / n,
+                PreviewLight.NANOS.sum() / 1e6 / n));
 
         AtomicReferenceArray<PreviewChunk> built = new AtomicReferenceArray<>(n);
         double all = runOnPool(pool, chunks, p -> b.build(p), built);
@@ -201,6 +203,7 @@ public final class PreviewCommands {
             PreviewVegetation v1 = new PreviewVegetation(b);
             PreviewVegetation.resetCost();
             PreviewVegetation.profile = true;
+            PreviewLight.NANOS.reset();
             long v0 = System.nanoTime();
             for (ChunkPos p : chunks) {
                 v1.build(p);
@@ -211,9 +214,9 @@ public final class PreviewCommands {
             double terrainMs = cost[1].sum() / 1e6 / Math.max(1, cost[0].sum());
             double overlayMs = cost[3].sum() / 1e6 / Math.max(1, cost[2].sum());
             double mergeMs = cost[5].sum() / 1e6 / Math.max(1, cost[4].sum());
-            lines.add(String.format("with vegetation, 1 thread: %.2f s = %.0f chunks/s (%.2f ms each); terrain %.2f ms x %d, features %.2f ms x %d, merge/finish %.2f ms x %d;"
+            lines.add(String.format("with vegetation, 1 thread: %.2f s = %.0f chunks/s (%.2f ms each); terrain %.2f ms x %d, features %.2f ms x %d, merge/finish %.2f ms (light %.2f) x %d;"
                             + " one of each = %.2f ms",
-                    vOne, n / vOne, vOne * 1000 / n, terrainMs, cost[0].sum(), overlayMs, cost[2].sum(), mergeMs, cost[4].sum(),
+                    vOne, n / vOne, vOne * 1000 / n, terrainMs, cost[0].sum(), overlayMs, cost[2].sum(), mergeMs, PreviewLight.NANOS.sum() / 1e6 / n, cost[4].sum(),
                     terrainMs + overlayMs + mergeMs));
             long overlays = Math.max(1, cost[2].sum());
             lines.add("  features, ms per chunk: " + PreviewVegetation.PROFILE.entrySet().stream()
@@ -349,26 +352,14 @@ public final class PreviewCommands {
                 }
             }
         }
-        // light: masks inside the light sections, one 2048-byte array per mask bit, no overlap, no block light
-        int lightCount = b.sectionsCount + 2;
+        // light: masks inside the light sections, one 2048-byte array per mask bit, no overlap
         BitSet sky = ld.getSkyYMask();
-        BitSet emptySky = ld.getEmptySkyYMask();
-        if (sky.length() > lightCount || emptySky.length() > lightCount) {
-            return "light mask beyond the light sections";
+        String bad = checkLight("sky", sky, ld.getEmptySkyYMask(), ld.getSkyUpdates(), b.sectionsCount + 2);
+        if (bad == null) {
+            bad = checkLight("block", ld.getBlockYMask(), ld.getEmptyBlockYMask(), ld.getBlockUpdates(), b.sectionsCount + 2);
         }
-        if (sky.cardinality() != ld.getSkyUpdates().size()) {
-            return "sky mask has " + sky.cardinality() + " bits but " + ld.getSkyUpdates().size() + " arrays";
-        }
-        if (sky.intersects(emptySky)) {
-            return "sky and empty sky masks overlap";
-        }
-        for (byte[] a : ld.getSkyUpdates()) {
-            if (a.length != 2048) {
-                return "sky array of " + a.length + " bytes";
-            }
-        }
-        if (!ld.getBlockYMask().isEmpty() || !ld.getEmptyBlockYMask().isEmpty() || !ld.getBlockUpdates().isEmpty()) {
-            return "block light present";
+        if (bad != null) {
+            return bad;
         }
         if (!b.skyLight && !sky.isEmpty()) {
             return "sky light in a dimension without sky light";
@@ -390,6 +381,24 @@ public final class PreviewCommands {
         cd.getBlockEntitiesTagsConsumer(pc.x, pc.z).accept((pos, type, tag) -> beCount[0]++);
         if (beCount[0] != pc.blockEntityCount()) {
             return "block entities " + beCount[0] + " vs " + pc.blockEntityCount();
+        }
+        return null;
+    }
+
+    private static String checkLight(String kind, BitSet mask, BitSet empty, List<byte[]> arrays, int lightCount) {
+        if (mask.length() > lightCount || empty.length() > lightCount) {
+            return kind + " light mask beyond the light sections";
+        }
+        if (mask.cardinality() != arrays.size()) {
+            return kind + " mask has " + mask.cardinality() + " bits but " + arrays.size() + " arrays";
+        }
+        if (mask.intersects(empty)) {
+            return kind + " and empty " + kind + " masks overlap";
+        }
+        for (byte[] a : arrays) {
+            if (a.length != 2048) {
+                return kind + " array of " + a.length + " bytes";
+            }
         }
         return null;
     }

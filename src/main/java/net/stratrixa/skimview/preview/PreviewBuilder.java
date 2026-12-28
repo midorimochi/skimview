@@ -166,7 +166,7 @@ public final class PreviewBuilder {
         Terrain t = terrain(pos, mode, false);
         boolean[] owned = new boolean[sectionsCount];
         java.util.Arrays.fill(owned, true);
-        return finish(pos, t, t.sections, owned, List.of(), t0);
+        return finish(pos, t, t.sections, owned, List.of(), true, null, t0);
     }
 
     /** @param forFeatures also compute what features ask for (heights, biomes) */
@@ -519,14 +519,16 @@ public final class PreviewBuilder {
     record BlockEntityAt(int x, int y, int z, BlockEntityType<?> type) {}
 
     /**
-     * Snow and ice, heightmaps, sky light and the network form of the sections.
+     * Snow and ice, heightmaps, light and the network form of the sections.
      *
      * @param sections the finished blocks; changed here
      * @param owned    which of them belong to this build alone (the others are the terrain's: copied before a change)
+     * @param light    false for a chunk that only the server uses
+     * @param around   the chunks around it for the light; null if they are not known
      * @param start    System.nanoTime when the build of this chunk started
      */
     PreviewChunk finish(ChunkPos pos, Terrain terrain, LevelChunkSection[] sections, boolean[] owned, List<BlockEntityAt> blockEntities,
-                        long start) {
+                        boolean light, @Nullable PreviewLight.Around around, long start) {
         long f0 = System.nanoTime();
         if (skyLight) {
             freezeTop(pos, sections, owned);
@@ -545,51 +547,26 @@ public final class PreviewBuilder {
         for (Heightmap.Types t : TYPES) {
             preds.add(t.isOpaque());
         }
-        // sky light: straight down from 15, minus each block's light-block value (logs count as leaves); no spreading sideways
-        int lightSections = skyLight ? Math.min(sectionsCount, topSection + 2) : 0;
-        byte[][] sky = new byte[lightSections][];
-        int startY = levelMinY + (topSection + 1) * 16 - 1;
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                int col = x + z * 16;
-                int found = 0;
+        int all = (1 << TYPES.length) - 1;
+        for (int col = 0; col < 256; col++) {
+            int found = 0;
+            for (int t = 0; t < TYPES.length; t++) {
+                heights[t][col] = levelMinY;
+            }
+            for (int y = topSection * 16 + 15; y >= 0 && found != all; y--) {
+                LevelChunkSection s = sections[y >> 4];
+                if (s.hasOnlyAir()) {
+                    y &= ~15;
+                    continue;
+                }
+                BlockState state = s.getBlockState(col & 15, y & 15, col >> 4);
+                if (state.isAir()) {
+                    continue;
+                }
                 for (int t = 0; t < TYPES.length; t++) {
-                    heights[t][col] = levelMinY;
-                }
-                int light = 15;
-                if (skyLight && lightSections > topSection + 1) {
-                    // the section above the highest block: all 15
-                    int s = topSection + 1;
-                    for (int ly = 0; ly < 16; ly++) {
-                        sky[s] = setNibble(sky[s], x, ly, z, 15);
-                    }
-                }
-                for (int y = startY; y >= levelMinY; y--) {
-                    int si = (y - levelMinY) >> 4;
-                    BlockState state = sections[si].getBlockState(x, y & 15, z);
-                    if (found != (1 << TYPES.length) - 1) {
-                        for (int t = 0; t < TYPES.length; t++) {
-                            if ((found & (1 << t)) == 0 && preds.get(t).test(state)) {
-                                heights[t][col] = y + 1;
-                                found |= 1 << t;
-                            }
-                        }
-                    }
-                    if (skyLight && light > 0) {
-                        int opacity = state.getLightBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
-                        // Real light comes in from the side below a branch; without this there are black spots under trees.
-                        if (opacity > 1 && (state.is(net.minecraft.tags.BlockTags.LOGS) || state.is(net.minecraft.world.level.block.Blocks.MUSHROOM_STEM)
-                                || state.is(net.minecraft.world.level.block.Blocks.BROWN_MUSHROOM_BLOCK)
-                                || state.is(net.minecraft.world.level.block.Blocks.RED_MUSHROOM_BLOCK))) {
-                            opacity = 1;
-                        }
-                        light = Math.max(0, light - opacity);
-                        if (light > 0) {
-                            sky[si] = setNibble(sky[si], x, y & 15, z, light);
-                        }
-                    }
-                    if (found == (1 << TYPES.length) - 1 && (!skyLight || light == 0)) {
-                        break;
+                    if ((found & (1 << t)) == 0 && preds.get(t).test(state)) {
+                        heights[t][col] = levelMinY + y + 1;
+                        found |= 1 << t;
                     }
                 }
             }
@@ -614,16 +591,18 @@ public final class PreviewBuilder {
         BitSet skyMask = new BitSet();
         BitSet emptySky = new BitSet();
         List<byte[]> skyArrays = new ArrayList<>();
-        if (skyLight && lightSections > 0) {
-            emptySky.set(0);
-            for (int s = 0; s < lightSections; s++) {
-                if (sky[s] != null) {
-                    skyMask.set(s + 1);
-                    skyArrays.add(sky[s]);
-                } else {
-                    emptySky.set(s + 1);
-                }
+        BitSet blockMask = new BitSet();
+        BitSet emptyBlock = new BitSet();
+        List<byte[]> blockArrays = new ArrayList<>();
+        if (light) {
+            PreviewLight.Result lit = PreviewLight.compute(this, sections, topSection, around);
+            int lightSections = Math.min(sectionsCount, topSection + 2);
+            if (skyLight) {
+                emptySky.set(0);
+                masks(lit.sky(), lightSections, skyMask, emptySky, skyArrays);
             }
+            emptyBlock.set(0);
+            masks(lit.block(), lightSections, blockMask, emptyBlock, blockArrays);
         }
 
         // network form of the sections (LevelChunkSection#write, as ClientboundLevelChunkPacketData does)
@@ -655,18 +634,20 @@ public final class PreviewBuilder {
         }
         long now = System.nanoTime();
         PHASE[4].add(now - f0);
-        return new PreviewChunk(pos.x, pos.z, sections, raw, client, sectionBytes, skyMask, emptySky, skyArrays, xz, ys, types,
+        return new PreviewChunk(pos.x, pos.z, sections, raw, client, sectionBytes, skyMask, emptySky, skyArrays,
+                blockMask, emptyBlock, blockArrays, xz, ys, types,
                 terrain.computedMinY, terrain.computedTop, terrain.retries, terrain.ocean, now - start);
     }
 
-    private static byte[] setNibble(@Nullable byte[] data, int x, int y, int z, int value) {
-        if (data == null) {
-            data = new byte[2048];
+    /** @param sections up to this section the dark ones are marked too, so nothing old stays there on the client */
+    private static void masks(byte[][] light, int sections, BitSet mask, BitSet empty, List<byte[]> arrays) {
+        for (int s = 0; s < light.length; s++) {
+            if (light[s] != null) {
+                mask.set(s + 1);
+                arrays.add(light[s]);
+            } else if (s < sections) {
+                empty.set(s + 1);
+            }
         }
-        int index = y << 8 | z << 4 | x;
-        int i = index >> 1;
-        int shift = (index & 1) * 4;
-        data[i] = (byte) (data[i] & ~(15 << shift) | (value & 15) << shift);
-        return data;
     }
 }

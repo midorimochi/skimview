@@ -40,6 +40,9 @@ public final class PreviewChunk {
     private final BitSet skyMask;
     private final BitSet emptySkyMask;
     private final List<byte[]> skyArrays;
+    private final BitSet blockMask;
+    private final BitSet emptyBlockMask;
+    private final List<byte[]> blockArrays;
     /** Block entities placed by structures: packed xz (as BlockEntityInfo), y, type. */
     private final byte[] bePackedXZ;
     private final short[] beY;
@@ -56,8 +59,8 @@ public final class PreviewChunk {
     public final long buildNanos;
 
     PreviewChunk(int x, int z, LevelChunkSection[] sections, Map<Heightmap.Types, long[]> heightmaps, CompoundTag clientHeightmaps,
-                 byte[] sectionBytes, BitSet skyMask, BitSet emptySkyMask, List<byte[]> skyArrays, byte[] bePackedXZ, short[] beY,
-                 BlockEntityType<?>[] beTypes, int computedMinY, int computedTop, int retries, boolean ocean, long buildNanos) {
+                 byte[] sectionBytes, BitSet skyMask, BitSet emptySkyMask, List<byte[]> skyArrays, BitSet blockMask, BitSet emptyBlockMask,
+                 List<byte[]> blockArrays, byte[] bePackedXZ, short[] beY, BlockEntityType<?>[] beTypes, int computedMinY, int computedTop, int retries, boolean ocean, long buildNanos) {
         this.x = x;
         this.z = z;
         this.sections = sections;
@@ -67,6 +70,9 @@ public final class PreviewChunk {
         this.skyMask = skyMask;
         this.emptySkyMask = emptySkyMask;
         this.skyArrays = skyArrays;
+        this.blockMask = blockMask;
+        this.emptyBlockMask = emptyBlockMask;
+        this.blockArrays = blockArrays;
         this.bePackedXZ = bePackedXZ;
         this.beY = beY;
         this.beTypes = beTypes;
@@ -96,10 +102,11 @@ public final class PreviewChunk {
 
     /** For compare: the block light the client shows here. */
     int blockLight(int lx, int y, int lz) {
-        return 0;
+        int s = (y >> 4) + 1;
+        return blockMask.get(s) ? nibble(blockArrays.get(blockMask.get(0, s).cardinality()), lx, y & 15, lz) : 0;
     }
 
-    private static int nibble(byte[] data, int lx, int ly, int lz) {
+    static int nibble(byte[] data, int lx, int ly, int lz) {
         int i = ly << 8 | lz << 4 | lx;
         return data[i >> 1] >> (i & 1) * 4 & 15;
     }
@@ -109,10 +116,10 @@ public final class PreviewChunk {
 
     /**
      * The chunk-with-light packet: same byte layout as ClientboundLevelChunkWithLightPacket#write, decoded with the
-     * vanilla codec. No block light; block entities are sent as type and position only (as for disk chunks).
+     * vanilla codec. Block entities are sent as type and position only (as for disk chunks).
      */
     public Packet packet(RegistryAccess access, boolean includeBlockEntities) {
-        RegistryFriendlyByteBuf out = new RegistryFriendlyByteBuf(Unpooled.buffer(sectionBytes.length + 2048 * skyArrays.size() + 1024), access);
+        RegistryFriendlyByteBuf out = new RegistryFriendlyByteBuf(Unpooled.buffer(sectionBytes.length + 2048 * (skyArrays.size() + blockArrays.size()) + 1024), access);
         try {
             out.writeInt(x);
             out.writeInt(z);
@@ -130,11 +137,11 @@ public final class PreviewChunk {
             }
             // ClientboundLightUpdatePacketData#write
             out.writeBitSet(skyMask);
-            out.writeBitSet(new BitSet());
+            out.writeBitSet(blockMask);
             out.writeBitSet(emptySkyMask);
-            out.writeBitSet(new BitSet());
+            out.writeBitSet(emptyBlockMask);
             out.writeCollection(skyArrays, DATA_LAYER_CODEC);
-            out.writeCollection(List.<byte[]>of(), DATA_LAYER_CODEC);
+            out.writeCollection(blockArrays, DATA_LAYER_CODEC);
             int bytes = out.readableBytes();
             return new Packet(ClientboundLevelChunkWithLightPacket.STREAM_CODEC.decode(out), bytes);
         } finally {

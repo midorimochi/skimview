@@ -1,6 +1,7 @@
 package net.stratrixa.skimview.preview;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,7 +98,51 @@ final class LightCompare {
         }
         List<String> lines = new ArrayList<>();
         lines.add("LIGHT " + c.text());
+        lines.add(rules());
         return lines;
+    }
+
+    /** {@link PreviewLight} on the real blocks: the light must come out as the real one, block for block. */
+    private String rules() {
+        List<Overlay> nothing = Collections.nCopies(9, Overlay.EMPTY);
+        long n = 0;
+        long[] wrong = new long[2];
+        long[] far = new long[2];
+        String first = "";
+        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        for (LevelChunk rc : real.values()) {
+            ChunkPos p = rc.getPos();
+            if (!inside(p.x, p.z)) {
+                continue;
+            }
+            Terrain[] around = new Terrain[9];
+            for (int i = 0; i < 9; i++) {
+                around[i] = new Terrain(real.get(ChunkPos.asLong(p.x + i % 3 - 1, p.z + i / 3 - 1)).getSections(), List.of(), 0, 0, 0, false, null, null);
+            }
+            int top = rc.getHighestFilledSectionIndex();
+            PreviewLight.Result lit = PreviewLight.compute(b, rc.getSections(), top, new PreviewLight.Around(around, nothing));
+            for (int y = 0; y < (top + 1) * 16; y++) {
+                for (int col = 0; col < 256; col++) {
+                    at.set(p.getMinBlockX() + (col & 15), b.levelMinY + y, p.getMinBlockZ() + (col >> 4));
+                    n++;
+                    for (int k = b.skyLight ? 0 : 1; k < 2; k++) {
+                        byte[] data = (k == 0 ? lit.sky() : lit.block())[y >> 4];
+                        int own = data == null ? 0 : PreviewChunk.nibble(data, col & 15, y & 15, col >> 4);
+                        int r = (k == 0 ? sky : block).getLightValue(at);
+                        if (own != r) {
+                            wrong[k]++;
+                            far[k] += Math.abs(own - r) >= LARGE ? 1 : 0;
+                            if (first.isEmpty()) {
+                                first = String.format("; first: %s light at %s is %d, not %d, in %s", k == 0 ? "sky" : "block", at.toShortString(), r, own,
+                                        rc.getBlockState(at));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return String.format("LIGHT rules on the real blocks: %d blocks, sky differs in %d (by 4 or more in %d), block light in %d (%d)%s", n, wrong[0], far[0],
+                wrong[1], far[1], first);
     }
 
     /** The light in and right around the pieces of a structure. */

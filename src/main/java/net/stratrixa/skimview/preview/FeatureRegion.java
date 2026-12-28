@@ -330,7 +330,7 @@ public final class FeatureRegion implements WorldGenLevel {
                 s[i] = states.get(i).toArray(new BlockState[0]);
             }
         }
-        return new Overlay(p, s);
+        return Overlay.of(p, s);
     }
 
     // ---------------------------------------------------------------- heights, biomes
