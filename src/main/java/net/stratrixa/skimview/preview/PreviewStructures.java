@@ -49,6 +49,7 @@ import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement
 import net.minecraft.world.level.levelgen.structure.structures.EndCityStructure;
 import net.minecraft.world.level.levelgen.structure.structures.JigsawStructure;
 import net.minecraft.world.level.levelgen.structure.structures.OceanMonumentStructure;
+import net.minecraft.world.level.levelgen.structure.structures.StrongholdStructure;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.stratrixa.skimview.Features;
 import net.stratrixa.skimview.SkimView;
@@ -72,7 +73,7 @@ public final class PreviewStructures {
     private static final int AHEAD = 10;
     /** Start chunks remembered (most hold nothing). */
     private static final int CACHE_LIMIT = 1 << 16;
-    /** Steps that nobody sees from above: structures of these steps are left out. */
+    /** Steps that nobody sees from above: structures of these steps are left out (and strongholds, whose step is the surface). */
     private static final java.util.Set<GenerationStep.Decoration> HIDDEN_STEPS = java.util.EnumSet.of(
             GenerationStep.Decoration.UNDERGROUND_STRUCTURES, GenerationStep.Decoration.STRONGHOLDS,
             GenerationStep.Decoration.UNDERGROUND_ORES, GenerationStep.Decoration.UNDERGROUND_DECORATION);
@@ -169,7 +170,7 @@ public final class PreviewStructures {
             GenerationStep.Decoration step = s.step();
             int index = count.merge(step, 1, Integer::sum) - 1;
             infos.put(s, new Info(s, String.valueOf(registry.getKey(s)), step.ordinal(), index, !FeatureLock.isVanilla(s.getClass()),
-                    !HIDDEN_STEPS.contains(step) || atSurface(s, gen, level)));
+                    !(s instanceof StrongholdStructure) && (!HIDDEN_STEPS.contains(step) || atSurface(s, gen, level))));
         }
         List<Candidates> sets = new ArrayList<>();
         Map<String, String> leftOut = new java.util.concurrent.ConcurrentSkipListMap<>();
@@ -195,7 +196,7 @@ public final class PreviewStructures {
             for (StructureSet.StructureSelectionEntry e : entries) {
                 Info i = infos.get(e.structure().value());
                 if (i != null && !i.visible) {
-                    leftOut.put(i.id, "underground (step " + i.structure.step().getName() + ")");
+                    leftOut.put(i.id, HIDDEN_STEPS.contains(i.structure.step()) ? "underground (step " + i.structure.step().getName() + ")" : "underground");
                 } else if (i != null && whole != null) {
                     leftOut.put(i.id, whole);
                 }
