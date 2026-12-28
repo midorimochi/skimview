@@ -319,10 +319,13 @@ public final class PreviewStructures {
      * other workers build something else meanwhile instead of all waiting for it. Those a little further out are put on
      * the pool too, but not waited for: a fast player gets there soon, and the ground next to it must not wait then.
      *
+     * @param wanted the class of the build. The starts go at normal thread priority even if it is only looked at: dozens
+     *               of chunks can wait for one of them
      * @return done when they are made; null if nothing is missing
      */
     @Nullable
-    CompletableFuture<Void> pending(ChunkPos pos, BuildPool pool, int cls) {
+    CompletableFuture<Void> pending(ChunkPos pos, BuildPool pool, int wanted) {
+        int cls = Math.min(wanted, BuildPool.CLASS_STAND_IN);
         List<Slot> missing = null;
         int need = REACH + 2;
         int reach = need + AHEAD;
