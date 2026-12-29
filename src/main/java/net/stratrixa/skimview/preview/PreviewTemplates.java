@@ -88,6 +88,7 @@ final class PreviewTemplates extends StructureTemplateManager {
             }
             StructureTemplate t = new StructureTemplate();
             t.load(blocks, convert(tag));
+            t.palettes.replaceAll(p -> new StructureTemplate.Palette(TemplateBlocks.pack(p.blocks())));
             return Optional.of(t);
         } catch (FileNotFoundException e) {
             return Optional.empty();

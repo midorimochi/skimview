@@ -46,13 +46,34 @@ public final class TemplatePlacer {
         List<StructureProcessor> processors = settings.getProcessors();
         List<StructureTemplate.StructureBlockInfo> before = new ArrayList<>();
         List<StructureTemplate.StructureBlockInfo> after = new ArrayList<>();
-        for (StructureTemplate.StructureBlockInfo info : all) {
-            BlockPos at = StructureTemplate.calculateRelativePosition(settings, info.pos());
-            int x = at.getX() + offset.getX();
-            int z = at.getZ() + offset.getZ();
+        TemplateBlocks packed = all instanceof TemplateBlocks t ? t : null;
+        // mirror and rotation as x' = xx * x + xz * z + x0, z' = zx * x + zz * z + z0
+        BlockPos zero = StructureTemplate.calculateRelativePosition(settings, BlockPos.ZERO);
+        BlockPos east = StructureTemplate.calculateRelativePosition(settings, new BlockPos(1, 0, 0)).subtract(zero);
+        BlockPos south = StructureTemplate.calculateRelativePosition(settings, new BlockPos(0, 0, 1)).subtract(zero);
+        int x0 = zero.getX() + offset.getX();
+        int z0 = zero.getZ() + offset.getZ();
+        for (int n = 0, size = all.size(); n < size; n++) {
+            StructureTemplate.StructureBlockInfo info = null;
+            int px;
+            int pz;
+            if (packed != null) {
+                px = packed.x(n);
+                pz = packed.z(n);
+            } else {
+                info = all.get(n);
+                px = info.pos().getX();
+                pz = info.pos().getZ();
+            }
+            int x = east.getX() * px + south.getX() * pz + x0;
+            int z = east.getZ() * px + south.getZ() * pz + z0;
             if (x < box.minX() || x > box.maxX() || z < box.minZ() || z > box.maxZ()) {
                 continue;
             }
+            if (info == null) {
+                info = packed.get(n);
+            }
+            BlockPos at = StructureTemplate.calculateRelativePosition(settings, info.pos());
             StructureTemplate.StructureBlockInfo now = new StructureTemplate.StructureBlockInfo(new BlockPos(x, at.getY() + offset.getY(), z),
                     info.state(), info.nbt() == null ? null : info.nbt().copy());
             for (int i = 0; i < processors.size() && now != null; i++) {
