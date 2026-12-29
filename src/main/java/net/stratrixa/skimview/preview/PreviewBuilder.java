@@ -46,6 +46,7 @@ import net.minecraft.world.level.levelgen.WorldGenerationContext;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.stratrixa.skimview.SkimView;
 
 /**
  * Computes the terrain shape of a chunk from the seed: biomes, noise and surface of the dimension's
@@ -53,7 +54,8 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
  * around them), trees and other surface features are added by {@link PreviewVegetation}. Pure: runs on any thread and never loads chunks or writes to the level.
  *
  * <p>In dimensions with a tall, open noise range (the overworld) only a slice of sections around the surface is
- * computed; everything below the slice is filled with stone (deepslate below Y 0), everything above with air.
+ * computed; everything below the slice is filled with the stone of the dimension (deepslate below Y 0 in the overworld),
+ * everything above with air.
  */
 public final class PreviewBuilder {
     enum Mode {
@@ -88,13 +90,25 @@ public final class PreviewBuilder {
     final int levelHeight;
     final int sectionsCount;
     private final int seaLevel;
-    /** Overworld-like: compute only the slice around the surface. */
-    final boolean slices;
+    /** A tall, open range: only the slice around the surface need be computed, if {@link #slices()} finds nothing against it. */
+    private final boolean tall;
+    /** Null until it is known. */
+    @Nullable
+    private volatile Boolean slices;
+    /**
+     * Overworld-like: a real fluid up to a sea level well inside the range. Then a slice need not reach below the sea floor
+     * that can be seen, and the slice of open sea is only its water. Elsewhere the slice goes down to the ground wherever that is,
+     * and the whole height is computed if it is not found.
+     */
+    private final boolean ordinarySea;
+    /** The generator has only air to place (orbits): there is nothing to compute but the biomes. */
+    private final boolean onlyAir;
     final boolean skyLight;
     /** Lowest Y the slice may start at when the chunk is sea (water down to Y 32). */
     private final int seaFloorY;
-    private final BlockState fillStone = Blocks.STONE.defaultBlockState();
-    private final BlockState fillDeepslate = Blocks.DEEPSLATE.defaultBlockState();
+    private final BlockState fillStone;
+    /** Below Y 0. */
+    private final BlockState fillDeepslate;
     private final BlockState fillFluid;
     @Nullable
     final PreviewStructures structures;
@@ -116,9 +130,18 @@ public final class PreviewBuilder {
         this.sectionsCount = level.getSectionsCount();
         this.seaLevel = settings.seaLevel();
         this.skyLight = level.dimensionType().hasSkyLight();
-        this.slices = noise.height() >= 256 && !level.dimensionType().hasCeiling() && noise.minY() % 16 == 0
-                && noise.height() % 16 == 0 && seaLevel > noise.minY() + 32;
-        this.seaFloorY = Math.max(noise.minY(), Math.floorDiv(seaLevel, 16) * 16 - 16);
+        boolean fluid = !settings.defaultFluid().getFluidState().isEmpty();
+        boolean seaBelowTop = seaLevel < noise.minY() + noise.height() - 32;
+        this.ordinarySea = fluid && seaLevel > noise.minY() + 32 && seaBelowTop;
+        this.tall = noise.height() >= 256 && !level.dimensionType().hasCeiling() && noise.minY() % 16 == 0
+                && noise.height() % 16 == 0 && (!fluid || seaBelowTop);
+        // the fluid picker puts lava below Y -54
+        this.onlyAir = settings.defaultBlock().isAir() && settings.defaultFluid().isAir() && !settings.oreVeinsEnabled()
+                && noise.minY() >= Math.min(-54, seaLevel);
+        this.seaFloorY = ordinarySea ? Math.floorDiv(seaLevel, 16) * 16 - 16 : noise.minY();
+        this.slices = !tall || onlyAir ? Boolean.FALSE : ordinarySea ? Boolean.TRUE : null;
+        this.fillStone = settings.defaultBlock();
+        this.fillDeepslate = ordinarySea && fillStone.is(Blocks.STONE) ? Blocks.DEEPSLATE.defaultBlockState() : fillStone;
         this.fillFluid = settings.defaultFluid();
         this.structures = structures;
     }
@@ -171,7 +194,7 @@ public final class PreviewBuilder {
         int minY;
         int top;
         boolean ocean = false;
-        boolean useSlices = slices && mode == Mode.PREVIEW;
+        boolean useSlices = mode == Mode.PREVIEW && slices();
         if (!useSlices) {
             minY = noiseMin;
             top = noiseTop;
@@ -192,7 +215,7 @@ public final class PreviewBuilder {
             int c = Cost.start(Cost.Part.FILL);
             proto = fill(pos, useSlices ? minY : levelMinY, useSlices ? top : levelMinY + levelHeight, surfaceCache);
             Cost.end(c);
-            if (!useSlices || retries >= MAX_RETRIES) {
+            if (!useSlices || (ordinarySea && retries >= MAX_RETRIES)) {
                 break;
             }
             boolean up = top < noiseTop && layerHasBlock(proto, top - 1);
@@ -200,7 +223,10 @@ public final class PreviewBuilder {
             if (!up && !down) {
                 break;
             }
-            retries++;
+            if (retries++ >= MAX_RETRIES) {
+                useSlices = false;
+                continue;
+            }
             if (up) {
                 top = Math.min(noiseTop, top + 32);
             }
@@ -332,6 +358,97 @@ public final class PreviewBuilder {
     /** Consecutive cell rows without any solid corner that end the search upwards. */
     private static final int CLEAR_ROWS = 5;
 
+    /** How many places {@link #slices()} looks at along each side, and the chunks between two of them. */
+    private static final int LOOK_PLACES = 8;
+    private static final int LOOK_STEP = 37;
+
+    /**
+     * Whether previews of this dimension are slices. One like the overworld is taken as it is. In any other, some places far
+     * apart are looked at first: a lid or land high over the ground would be missing in a slice, and then the whole height
+     * is computed. Some 10 ms the first time.
+     */
+    boolean slices() {
+        Boolean known = slices;
+        if (known == null) {
+            synchronized (this) {
+                known = slices;
+                if (known == null) {
+                    known = !landOverGround();
+                    slices = known;
+                    SkimView.LOGGER.info("skimview: preview terrain for {}: {}", level.dimension().location(), known ? "surface slices"
+                            : "full height, as there is something solid far above the ground");
+                }
+            }
+        }
+        return known;
+    }
+
+    /** For the log. */
+    String shape() {
+        Boolean known = slices;
+        return known == null ? "surface slices or full height, seen when the first is made" : known ? "surface slices" : "full height";
+    }
+
+    private boolean landOverGround() {
+        int ch = noise.getCellHeight();
+        int noiseTop = noise.minY() + noise.height();
+        int[] rows = new int[2];
+        for (int n = 0; n < LOOK_PLACES * LOOK_PLACES; n++) {
+            int px = (n % LOOK_PLACES - LOOK_PLACES / 2) * LOOK_STEP * 16;
+            int pz = (n / LOOK_PLACES - LOOK_PLACES / 2) * LOOK_STEP * 16;
+            PreviewNoiseChunk probe = probe(px, pz, PreviewNoiseChunk.newSurfaceCache());
+            groundRows(probe, px, pz, rows);
+            for (int y = rows[1] + ch * (CLEAR_ROWS + 1); y < noiseTop; y += ch) {
+                if (probe.density(px, y, pz) > 0.0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private PreviewNoiseChunk probe(int bx, int bz, Long2IntOpenHashMap surfaceCache) {
+        int probeMin = Mth.clamp(Math.floorDiv(seaLevel, 16) * 16, noise.minY(), noise.minY() + noise.height() - 16);
+        return noiseChunk(bx, bz, LevelHeightAccessor.create(probeMin, 16), surfaceCache);
+    }
+
+    /**
+     * In the column of a cell corner, the highest solid corner of the ground, and the highest one before {@link #CLEAR_ROWS}
+     * free ones: into {@code rows}.
+     */
+    private void groundRows(PreviewNoiseChunk probe, int px, int pz, int[] rows) {
+        int ch = noise.getCellHeight();
+        int noiseMin = noise.minY();
+        int noiseTop = noise.minY() + noise.height();
+        int p = probe.preliminarySurfaceLevel(px, pz);
+        int y = p != Integer.MAX_VALUE ? Math.floorDiv(p, ch) * ch : ordinarySea ? Math.floorDiv(seaLevel, ch) * ch : noiseTop;
+        y = Mth.clamp(y, noiseMin, noiseTop - ch);
+        int ground;
+        if (probe.density(px, y, pz) > 0.0) {
+            while (y + ch < noiseTop && probe.density(px, y + ch, pz) > 0.0) {
+                y += ch;
+            }
+            ground = y;
+        } else {
+            while (y - ch >= seaFloorY && probe.density(px, y - ch, pz) <= 0.0) {
+                y -= ch;
+            }
+            ground = y - ch;
+        }
+        int highest = ground;
+        int clear = 0;
+        for (int yy = ground + ch; yy < noiseTop && clear < CLEAR_ROWS; yy += ch) {
+            if (probe.density(px, yy, pz) > 0.0) {
+                highest = yy;
+                clear = 0;
+            } else {
+                clear++;
+            }
+        }
+        rows[0] = ground;
+        rows[1] = highest;
+    }
+
     /**
      * [minY, top, ocean] of the slice to compute. Per cell-corner column (x and z every second cell), the preliminary
      * surface gives a start; the final density at the corners then finds the highest solid corner, searching up until
@@ -344,47 +461,21 @@ public final class PreviewBuilder {
         int noiseTop = noise.minY() + noise.height();
         int cw = noise.getCellWidth();
         int ch = noise.getCellHeight();
-        int probeMin = Math.max(noiseMin, Math.floorDiv(seaLevel, 16) * 16);
-        PreviewNoiseChunk probe = noiseChunk(bx, bz, LevelHeightAccessor.create(probeMin, 16), surfaceCache);
+        PreviewNoiseChunk probe = probe(bx, bz, surfaceCache);
+        int[] rows = new int[2];
         int lo = Integer.MAX_VALUE;
         int hi = Integer.MIN_VALUE;
         // every second corner column (3 x 3): the density is costly; the checks of the computed slice catch the rest
         for (int x = 0; x <= 16; x += 2 * cw) {
             for (int z = 0; z <= 16; z += 2 * cw) {
-                int px = bx + x;
-                int pz = bz + z;
-                int p = probe.preliminarySurfaceLevel(px, pz);
-                int y = p == Integer.MAX_VALUE ? Math.floorDiv(seaLevel, ch) * ch : Math.floorDiv(p, ch) * ch;
-                y = Mth.clamp(y, noiseMin, noiseTop - ch);
-                int ground;
-                if (probe.density(px, y, pz) > 0.0) {
-                    while (y + ch < noiseTop && probe.density(px, y + ch, pz) > 0.0) {
-                        y += ch;
-                    }
-                    ground = y;
-                } else {
-                    while (y - ch >= seaFloorY && probe.density(px, y - ch, pz) <= 0.0) {
-                        y -= ch;
-                    }
-                    ground = y - ch;
-                }
-                int highest = ground;
-                int clear = 0;
-                for (int yy = ground + ch; yy < noiseTop && clear < CLEAR_ROWS; yy += ch) {
-                    if (probe.density(px, yy, pz) > 0.0) {
-                        highest = yy;
-                        clear = 0;
-                    } else {
-                        clear++;
-                    }
-                }
-                lo = Math.min(lo, ground);
-                hi = Math.max(hi, highest);
+                groundRows(probe, bx + x, bz + z, rows);
+                lo = Math.min(lo, rows[0]);
+                hi = Math.max(hi, rows[1]);
             }
         }
-        int seaTop = Math.floorDiv(seaLevel, 16) * 16 + 16;
+        int seaTop = fillFluid.getFluidState().isEmpty() ? noiseMin : Math.floorDiv(seaLevel, 16) * 16 + 16;
         // the surface lies between the highest solid corner and the corner above it
-        boolean ocean = hi + ch <= seaLevel;
+        boolean ocean = ordinarySea && hi + ch <= seaLevel;
         int minY = Math.max(seaFloorY, Math.floorDiv(lo - 4, 16) * 16);
         int top = ocean ? seaTop : Math.max(seaTop, Math.floorDiv(hi + ch + 8 + 15, 16) * 16);
         minY = Mth.clamp(minY, noiseMin, noiseTop - 16);
@@ -408,6 +499,9 @@ public final class PreviewBuilder {
         proto.setPersistedStatus(ChunkStatus.BIOMES);
         long p1 = System.nanoTime();
         PHASE[1].add(p1 - p0);
+        if (onlyAir) {
+            return proto;
+        }
 
         // NoiseBasedChunkGenerator.fillFromNoise without the background executor
         NoiseSettings ns = settings.noiseSettings().clampToHeightAccessor(height);
@@ -462,8 +556,13 @@ public final class PreviewBuilder {
         return proto;
     }
 
-    /** True if any block of the layer y is not air. */
-    private static boolean layerHasBlock(ProtoChunk proto, int y) {
+    /** Not something that the check for the ends of the slice looks for: air, and the sea where the slice may end in it. */
+    private boolean open(BlockState state) {
+        return state.isAir() || !ordinarySea && !state.getFluidState().isEmpty() && !state.blocksMotion();
+    }
+
+    /** True if any block of the layer y is not {@link #open}. */
+    private boolean layerHasBlock(ProtoChunk proto, int y) {
         LevelChunkSection s = proto.getSection(proto.getSectionIndex(y));
         if (s.hasOnlyAir()) {
             return false;
@@ -471,7 +570,7 @@ public final class PreviewBuilder {
         int ly = y & 15;
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
-                if (!s.getBlockState(x, ly, z).isAir()) {
+                if (!open(s.getBlockState(x, ly, z))) {
                     return true;
                 }
             }
@@ -480,7 +579,7 @@ public final class PreviewBuilder {
     }
 
     /** True if a column has no block at all in the slice: its surface lies below the slice. */
-    private static boolean hasOpenColumn(ProtoChunk proto, int minY, int top) {
+    private boolean hasOpenColumn(ProtoChunk proto, int minY, int top) {
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
                 boolean any = false;
@@ -490,7 +589,7 @@ public final class PreviewBuilder {
                         y = (y & ~15);
                         continue;
                     }
-                    any = !s.getBlockState(x, y & 15, z).isAir();
+                    any = !open(s.getBlockState(x, y & 15, z));
                 }
                 if (!any) {
                     return true;

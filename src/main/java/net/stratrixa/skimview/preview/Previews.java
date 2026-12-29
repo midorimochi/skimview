@@ -223,7 +223,7 @@ public final class Previews {
             }
             SkimView.LOGGER.info("skimview: preview terrain for {}: {}", level.dimension().location(),
                     made == null ? "not possible (generator is not noise based)"
-                            : (made.builder.slices ? "surface slices" : "full height")
+                            : made.builder.shape()
                             + (made.builder.structures != null && made.vegetation != null ? ", with structures (" + made.builder.structures.summary() + ")" : "")
                             + (made.withVegetation() ? ", with vegetation" : ""));
         }

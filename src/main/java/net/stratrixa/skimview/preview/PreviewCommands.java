@@ -181,7 +181,7 @@ public final class PreviewCommands {
         int n = chunks.size();
         List<String> lines = new ArrayList<>();
         lines.add("previewtest " + store.level.dimension().location() + " " + n + " chunks from " + chunks.get(0) + " ("
-                + (b.slices ? "surface slices" : "full height") + (b.structures != null ? ", with structures" : "") + ")");
+                + (b.slices() ? "surface slices" : "full height") + (b.structures != null ? ", with structures" : "") + ")");
 
         long s0 = System.nanoTime();
         int starts = findStructures(b, chunks);
@@ -253,7 +253,7 @@ public final class PreviewCommands {
                 lines.add(String.format("SCALE %d threads: %.2f s = %.0f chunks/s", threads, secs, n / secs));
             }
         }
-        if (b.slices) {
+        if (b.slices()) {
             double full = runOnPool(pool, chunks, p -> b.build(p, PreviewBuilder.Mode.FULL), new AtomicReferenceArray<>(n));
             lines.add(String.format("pool, whole noise height (reference): %.2f s = %.0f chunks/s", full, n / full));
         }
@@ -467,7 +467,7 @@ public final class PreviewCommands {
                 if (veg != null) {
                     vf.add(CompletableFuture.supplyAsync(() -> veg.build(p), ex));
                 }
-                if (b.slices) {
+                if (b.slices()) {
                     ff.add(CompletableFuture.supplyAsync(() -> b.build(p, PreviewBuilder.Mode.FULL), ex));
                 }
             }
@@ -537,7 +537,7 @@ public final class PreviewCommands {
 
         for (int i = 0; i < n; i++) {
             PreviewChunk pc = pf.get(i).join();
-            PreviewChunk full = b.slices ? ff.get(i).join() : null;
+            PreviewChunk full = b.slices() ? ff.get(i).join() : null;
             LevelChunk rc = real.get(i);
             int bx = rc.getPos().getMinBlockX();
             int bz = rc.getPos().getMinBlockZ();
@@ -613,7 +613,7 @@ public final class PreviewCommands {
                 lines.addAll(StructureCompare.run(store, withTrees, real, light));
             }
         }
-        if (b.slices) {
+        if (b.slices()) {
             lines.add(String.format("vs whole noise height: sameHeight=%.2f%% within1=%.2f%% sameTopBlock=%.2f%% water %.1f%% diffs(full-preview)=%s",
                     pct(fSame, cols), pct(fNear, cols), pct(fTop, cols), pct(waterF, cols), fDiffs));
             lines.addAll(fSamples);
