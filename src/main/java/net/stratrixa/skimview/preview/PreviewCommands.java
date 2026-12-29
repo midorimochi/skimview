@@ -245,13 +245,13 @@ public final class PreviewCommands {
         }
         if (Cost.ON && store.vegetation != null) {
             for (int threads : new int[] {1, 2, 4, 6, 8, 12, 8, 6, 4, 2, 1}) {
-                pool.resize(threads);
+                BuildPool own = new BuildPool(threads, 0);
                 Thread.sleep(300);
                 PreviewVegetation v = new PreviewVegetation(b, true);
-                double secs = runOnPool(pool, chunks, v::build, new AtomicReferenceArray<>(n));
+                double secs = runOnPool(own, chunks, v::build, new AtomicReferenceArray<>(n));
+                own.shutdown();
                 lines.add(String.format("SCALE %d threads: %.2f s = %.0f chunks/s", threads, secs, n / secs));
             }
-            pool.resize(poolThreads());
         }
         if (b.slices) {
             double full = runOnPool(pool, chunks, p -> b.build(p, PreviewBuilder.Mode.FULL), new AtomicReferenceArray<>(n));

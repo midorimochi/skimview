@@ -5,6 +5,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import javax.annotation.Nullable;
 import net.stratrixa.skimview.preview.Cost;
 
 /**
@@ -34,20 +35,72 @@ public final class BuildPool {
     public static final int CLASS_TEST = 4;
     public static final int CLASSES = 5;
 
+    /**
+     * With more threads than this they often wait for each other's parts (neighbours are built at the same time): then there
+     * are twice as many, of which as many as asked for work at a time.
+     */
+    private static final int SPARE_ABOVE = 4;
+
+    /** Who may work: a thread takes one before it takes a job, and lends it out while it waits for another thread. */
+    private static final class Turns extends java.util.concurrent.Semaphore {
+        Turns(int n) {
+            super(n);
+        }
+
+        /** Without waiting, even if there is none left: the next one that ends is not given out then. */
+        void takeBack() {
+            reducePermits(1);
+        }
+    }
+
+    /** The queue; {@code turns}: null if every thread may work at any time. */
+    private static final class Queue extends PriorityBlockingQueue<Runnable> {
+        @Nullable
+        final transient Turns turns;
+
+        Queue(@Nullable Turns turns) {
+            this.turns = turns;
+        }
+
+        @Override
+        public Runnable take() throws InterruptedException {
+            if (turns == null) {
+                return super.take();
+            }
+            turns.acquire();
+            boolean got = false;
+            try {
+                Runnable r = super.take();
+                got = true;
+                return r;
+            } finally {
+                if (!got) {
+                    turns.release();
+                }
+            }
+        }
+    }
+
+    @Nullable
+    private final Turns turns;
     private final ThreadPoolExecutor executor;
     private final java.util.List<Thread> made = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final AtomicLong seq = new AtomicLong();
+    private static final String NAME = "skimview-standin-";
 
-    BuildPool(int threads, int nice) {
+    public BuildPool(int threads, int nice) {
         AtomicInteger n = new AtomicInteger();
         // Normal priority: below it (where the OS honours Java priorities, e.g. Windows) the JIT compiler and vanilla's
         // worldgen threads starved the pool at the start of a flight, and the server thread waited for stand-ins.
         // On Linux Java priorities do nothing; there the nice value is raised by workerNice.
-        this.executor = new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS, new PriorityBlockingQueue<>(), r -> {
+        this.turns = threads > SPARE_ABOVE ? new Turns(threads) : null;
+        int all = turns == null ? threads : 2 * threads;
+        this.executor = new ThreadPoolExecutor(all, all, 0L, TimeUnit.MILLISECONDS, new Queue(turns), r -> {
             Thread t = new Thread(() -> {
                 ThreadNice.lowerThisThread(nice);
+                MINE.set(turns);
                 r.run();
-            }, "skimview-standin-" + n.incrementAndGet());
+            }, NAME + n.incrementAndGet());
             t.setDaemon(true);
             t.setPriority(Thread.NORM_PRIORITY);
             made.add(t);
@@ -62,19 +115,34 @@ public final class BuildPool {
                     t.setPriority(prio);
                 }
             }
+
+            @Override
+            protected void afterExecute(Runnable r, Throwable t) {
+                if (turns != null) {
+                    turns.release();
+                }
+            }
         };
+        if (turns != null) {
+            executor.prestartAllCoreThreads(); // a thread started for a job would run it without a turn
+        }
     }
 
-    /** Developer diagnostics (previewtest with -Dskimview.cost=true): another number of threads for the jobs that follow. */
-    public void resize(int threads) {
-        if (threads > executor.getMaximumPoolSize()) {
-            executor.setMaximumPoolSize(threads);
-            executor.setCorePoolSize(threads);
-        } else {
-            executor.setCorePoolSize(threads);
-            executor.setMaximumPoolSize(threads);
+    /** The turns of the pool this thread belongs to. */
+    private static final ThreadLocal<Turns> MINE = new ThreadLocal<>();
+
+    /** A worker waits for a part that another thread makes: a spare thread may work meanwhile. */
+    public static <T> T await(java.util.concurrent.CompletableFuture<T> part) {
+        Turns t = MINE.get();
+        if (t == null) {
+            return part.join();
         }
-        executor.prestartAllCoreThreads();
+        t.release();
+        try {
+            return part.join();
+        } finally {
+            t.takeBack();
+        }
     }
 
     public long nextSeq() {
@@ -151,7 +219,7 @@ public final class BuildPool {
         return n;
     }
 
-    void shutdown() {
+    public void shutdown() {
         // one may be at low priority in the middle of a build
         made.forEach(t -> t.setPriority(Thread.NORM_PRIORITY));
         shutdown(executor);

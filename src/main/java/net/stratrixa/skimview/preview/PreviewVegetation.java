@@ -39,6 +39,7 @@ import net.minecraft.world.level.levelgen.placement.PlacementContext;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
 import net.stratrixa.skimview.Config;
 import net.stratrixa.skimview.SkimView;
+import net.stratrixa.skimview.standin.BuildPool;
 
 /**
  * Trees and other surface features, and the structures of {@link PreviewStructures}, for the preview chunks of one
@@ -132,13 +133,14 @@ final class PreviewVegetation {
             if (!isDone() && t != null && t.getPriority() < Thread.NORM_PRIORITY && Thread.currentThread().getPriority() >= Thread.NORM_PRIORITY) {
                 t.setPriority(Thread.NORM_PRIORITY);
             }
-            int c = isDone() ? -1 : Cost.start(Cost.Part.WAIT);
-            try {
+            if (isDone()) {
                 return join();
+            }
+            int c = Cost.start(Cost.Part.WAIT);
+            try {
+                return BuildPool.await(this);
             } finally {
-                if (c >= 0) {
-                    Cost.end(c);
-                }
+                Cost.end(c);
             }
         }
     }
