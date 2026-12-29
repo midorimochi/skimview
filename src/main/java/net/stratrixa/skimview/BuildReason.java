@@ -14,6 +14,8 @@ public enum BuildReason {
     ERROR,
     /** Built from the preview terrain; only for packets that were made. */
     PREVIEW,
+    /** The preview of a chunk that was sent already, made again with a structure found since. */
+    PREVIEW_AGAIN,
     /** The preview request was withdrawn (the chunk left the view or the real one came). */
     CANCELLED
 }

@@ -229,6 +229,7 @@ final class ChunkFeeder {
         long now = System.nanoTime();
         boolean behind = catchUp || (lastRunNanos != 0L && now - lastRunNanos > BEHIND_NANOS);
         fastTravelTick(tick, behind);
+        structuresFound();
         drainResults();
         processResults(tick);
         if (catchUp || tick % Config.SCAN_INTERVAL_TICKS.get() == 0) {
@@ -294,6 +295,63 @@ final class ChunkFeeder {
         }
     }
 
+    /** Previews that lack a structure found just now: noted for the players that have them, and for the stand-ins. */
+    private void structuresFound() {
+        Previews.Change c;
+        while ((c = Previews.nextChange()) != null) {
+            for (long key : c.chunks()) {
+                StandIns.onPreviewChange(c.level(), key);
+                for (PlayerState st : states.values()) {
+                    byte f = st.dimension == c.level().dimension() ? st.fake.get(key) : PlayerState.NONE;
+                    if (f == PlayerState.SENT || f == PlayerState.REQUESTED) {
+                        st.outdated.put(key, c.nanos());
+                    }
+                }
+            }
+        }
+    }
+
+    /** Asks for the new previews of the chunks in {@link PlayerState#outdated}, within the limit of requests under way. */
+    private void sendAgain(PlayerState st, ServerLevel level, int budget) {
+        if (st.outdated.isEmpty()) {
+            return;
+        }
+        for (long key : st.outdated.keySet().toLongArray()) {
+            byte f = st.fake.get(key);
+            if (f == PlayerState.REQUESTED || st.again.containsKey(key)) {
+                continue;
+            }
+            if (f != PlayerState.SENT || !Previews.knownUngenerated(level, key)) {
+                st.outdated.remove(key); // gone, or the client has the saved chunk
+                continue;
+            }
+            if (budget-- <= 0) {
+                break;
+            }
+            st.outdated.remove(key);
+            PreviewTicket t = previewTicket(st, level, key, BuildReason.PREVIEW_AGAIN);
+            if (t != null) {
+                st.again.put(key, t);
+                st.inFlight++;
+            }
+        }
+    }
+
+    /** @return true if a packet was sent */
+    private boolean handleAgain(PlayerState st, Result r) {
+        long key = r.key();
+        st.again.remove(key);
+        ServerPlayer player = st.player;
+        if (r.packet() == null || st.fake.get(key) != PlayerState.SENT || st.realSent.contains(key) || player.connection.chunkSender.isPending(key)
+                || player.serverLevel().getChunkSource().chunkMap.getChunkToSend(key) != null
+                || player.serverLevel().getChunkSource().getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key)) != null) {
+            return false;
+        }
+        player.connection.send(r.packet());
+        Previews.shownAgain++;
+        return true;
+    }
+
     private void processResults(int tick) {
         int retryTicks = Config.RETRY_TICKS.get();
         Iterator<PlayerState> it = states.values().iterator();
@@ -357,6 +415,9 @@ final class ChunkFeeder {
             // a withdrawn preview request; the chunk was forgotten (and may have been asked for again since)
             droppedOutOfView++;
             return false;
+        }
+        if (r.reason() == BuildReason.PREVIEW_AGAIN) {
+            return handleAgain(st, r);
         }
         long previewAsked = 0L;
         if (r.reason() == BuildReason.PREVIEW || (r.packet() == null && r.error() != null)) {
@@ -432,6 +493,9 @@ final class ChunkFeeder {
         sent++;
         if (r.reason() == BuildReason.PREVIEW) {
             Previews.sent++;
+            if (!st.outdated.isEmpty() && st.outdated.containsKey(key) && r.buildStart() > st.outdated.get(key)) {
+                st.outdated.remove(key); // made after the structure was found
+            }
         }
         long asked = st.requestedAt.remove(key);
         if (asked != 0L) {
@@ -843,6 +907,7 @@ final class ChunkFeeder {
         double[] focus = focus(st, view);
         double fx = focus[0];
         double fz = focus[1];
+        Previews.look(level, st.player, cx, cz, fx, fz, vd, tiers);
 
         LongArrayList keys = new LongArrayList();
         DoubleArrayList scores = new DoubleArrayList();
@@ -923,6 +988,7 @@ final class ChunkFeeder {
         boolean diag = Config.DEBUG_NEAR_LOG.get();
         // the ground next to the player first, beyond the limit of the rest
         requestInOrder(st, level, ctx, nearKeys, nearScores, 2 * cap - st.inFlight, includeBe, diag, nearEligible);
+        sendAgain(st, level, 2 * cap - st.inFlight);
         requestInOrder(st, level, ctx, keys, scores, cap - st.inFlight, includeBe, diag, nearEligible);
         st.near[6] += nearEligible.size();
     }
@@ -1049,6 +1115,20 @@ final class ChunkFeeder {
      * @return false if no preview can be made (the caller then fails the request as before)
      */
     private boolean requestPreview(PlayerState st, ServerLevel level, long key) {
+        PreviewTicket t = previewTicket(st, level, key, BuildReason.PREVIEW);
+        if (t == null) {
+            return false;
+        }
+        PreviewTicket old = st.previews.put(key, t);
+        if (old != null) {
+            old.cancel();
+        }
+        return true;
+    }
+
+    /** @param made the reason of the result if it is made */
+    @Nullable
+    private PreviewTicket previewTicket(PlayerState st, ServerLevel level, long key, BuildReason made) {
         double score = 0.0;
         ChunkPos pc = st.player.chunkPosition();
         int dx0 = ChunkPos.getX(key) - pc.x;
@@ -1062,25 +1142,16 @@ final class ChunkFeeder {
             double dz = ChunkPos.getZ(key) - f[1];
             score = dx * dx + dz * dz;
         }
-        PreviewTicket t;
         try {
-            t = Previews.requestPacket(level, key, near, score, Config.INCLUDE_BLOCK_ENTITIES.get(), o -> {
-                BuildReason reason = o.cancelled() ? BuildReason.CANCELLED : o.packet() != null ? BuildReason.PREVIEW : BuildReason.ERROR;
+            return Previews.requestPacket(level, key, near, score, Config.INCLUDE_BLOCK_ENTITIES.get(), o -> {
+                BuildReason reason = o.cancelled() ? BuildReason.CANCELLED : o.packet() != null || made == BuildReason.PREVIEW_AGAIN ? made : BuildReason.ERROR;
                 results.add(new Result(st, key, o.packet(), reason, o.bytes(), 0, o.packet() != null ? Math.max(1, o.buildNanos()) : 0, o.error(),
                         o.buildStart(), o.buildEnd(), System.nanoTime()));
             });
         } catch (Throwable e) {
             logOnce("asking for a preview chunk failed", e);
-            return false;
+            return null;
         }
-        if (t == null) {
-            return false;
-        }
-        PreviewTicket old = st.previews.put(key, t);
-        if (old != null) {
-            old.cancel();
-        }
-        return true;
     }
 
     /** Became fast: chunks that failed because they are not generated are asked for again (now as previews). */

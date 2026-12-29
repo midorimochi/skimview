@@ -57,9 +57,8 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
 
 /**
  * Computes the terrain shape of a chunk from the seed: biomes, noise and surface of the dimension's
- * NoiseBasedChunkGenerator, like real generation but without blending, carvers or neighbours. The ground is shaped around
- * the structures of {@link PreviewStructures}; the structures themselves, trees and other surface features are added by
- * {@link PreviewVegetation}. Pure: runs on any thread and never loads chunks or writes to the level.
+ * NoiseBasedChunkGenerator, like real generation but without blending, carvers or neighbours. Structures (and the ground
+ * around them), trees and other surface features are added by {@link PreviewVegetation}. Pure: runs on any thread and never loads chunks or writes to the level.
  *
  * <p>In dimensions with a tall, open noise range (the overworld) only a slice of sections around the surface is
  * computed; everything below the slice is filled with stone (deepslate below Y 0), everything above with air.
@@ -174,10 +173,6 @@ public final class PreviewBuilder {
         int noiseMin = noise.minY();
         int noiseTop = noise.minY() + noise.height();
         Long2IntOpenHashMap surfaceCache = PreviewNoiseChunk.newSurfaceCache();
-        PreviewStructures.References found = structures == null ? PreviewStructures.References.NONE : structures.references(pos);
-        List<PreviewStructures.Start> refs = found.starts();
-        PreviewStructures.Ground ground = refs.isEmpty() ? null : structures.ground(pos, refs);
-        DensityFunctions.BeardifierOrMarker beard = ground == null ? DensityFunctions.BeardifierMarker.INSTANCE : ground.beard();
         int minY;
         int top;
         boolean ocean = false;
@@ -187,7 +182,9 @@ public final class PreviewBuilder {
             top = noiseTop;
         } else {
             long e0 = System.nanoTime();
-            int[] range = estimateSlice(pos, surfaceCache, found.near() ? noiseMin : seaFloorY, ground, beard);
+            int c = Cost.start(Cost.Part.ESTIMATE);
+            int[] range = estimateSlice(pos, surfaceCache);
+            Cost.end(c);
             PHASE[0].add(System.nanoTime() - e0);
             minY = range[0];
             top = range[1];
@@ -197,7 +194,9 @@ public final class PreviewBuilder {
         ProtoChunk proto;
         int retries = 0;
         while (true) {
-            proto = fill(pos, useSlices ? minY : levelMinY, useSlices ? top : levelMinY + levelHeight, surfaceCache, beard);
+            int c = Cost.start(Cost.Part.FILL);
+            proto = fill(pos, useSlices ? minY : levelMinY, useSlices ? top : levelMinY + levelHeight, surfaceCache);
+            Cost.end(c);
             if (!useSlices || retries >= MAX_RETRIES) {
                 break;
             }
@@ -252,7 +251,7 @@ public final class PreviewBuilder {
                 sections[i].getBiomes().getAll(set::add);
             }
         }
-        return new Terrain(sections, refs, computedMin, computedTop, retries, ocean,
+        return new Terrain(sections, computedMin, computedTop, retries, ocean,
                 forFeatures ? Terrain.heights(sections, levelMinY) : null, set);
     }
 
@@ -336,12 +335,8 @@ public final class PreviewBuilder {
      * [minY, top, ocean] of the slice to compute. Per cell-corner column (x and z every second cell), the preliminary
      * surface gives a start; the final density at the corners then finds the highest solid corner, searching up until
      * {@link #CLEAR_ROWS} rows in a row are free (overhangs and low land the preliminary surface misses), and the ground.
-     *
-     * @param floorY the lowest Y the slice may start at: that of the sea floor filler, or lower where a structure stands
-     *               (shipwrecks and ruins take their height from the real sea floor)
      */
-    private int[] estimateSlice(ChunkPos pos, Long2IntOpenHashMap surfaceCache, int floorY, @Nullable PreviewStructures.Ground around,
-                                DensityFunctions.BeardifierOrMarker beard) {
+    private int[] estimateSlice(ChunkPos pos, Long2IntOpenHashMap surfaceCache) {
         int bx = pos.getMinBlockX();
         int bz = pos.getMinBlockZ();
         int noiseMin = noise.minY();
@@ -349,7 +344,7 @@ public final class PreviewBuilder {
         int cw = noise.getCellWidth();
         int ch = noise.getCellHeight();
         int probeMin = Math.max(noiseMin, Math.floorDiv(seaLevel, 16) * 16);
-        PreviewNoiseChunk probe = noiseChunk(bx, bz, LevelHeightAccessor.create(probeMin, 16), surfaceCache, beard);
+        PreviewNoiseChunk probe = noiseChunk(bx, bz, LevelHeightAccessor.create(probeMin, 16), surfaceCache);
         int lo = Integer.MAX_VALUE;
         int hi = Integer.MIN_VALUE;
         // every second corner column (3 x 3): the density is costly; the checks of the computed slice catch the rest
@@ -367,7 +362,7 @@ public final class PreviewBuilder {
                     }
                     ground = y;
                 } else {
-                    while (y - ch >= floorY && probe.density(px, y - ch, pz) <= 0.0) {
+                    while (y - ch >= seaFloorY && probe.density(px, y - ch, pz) <= 0.0) {
                         y -= ch;
                     }
                     ground = y - ch;
@@ -386,32 +381,26 @@ public final class PreviewBuilder {
                 hi = Math.max(hi, highest);
             }
         }
-        if (around != null) {
-            // the ground is raised to the pieces, or dug down to them (cellars far below stay outside)
-            hi = Math.max(hi, around.highest());
-            lo = Math.min(lo, Math.max(around.lowest(), lo - 32));
-        }
         int seaTop = Math.floorDiv(seaLevel, 16) * 16 + 16;
         // the surface lies between the highest solid corner and the corner above it
         boolean ocean = hi + ch <= seaLevel;
-        int minY = Math.max(floorY, Math.floorDiv(lo - 4, 16) * 16);
+        int minY = Math.max(seaFloorY, Math.floorDiv(lo - 4, 16) * 16);
         int top = ocean ? seaTop : Math.max(seaTop, Math.floorDiv(hi + ch + 8 + 15, 16) * 16);
         minY = Mth.clamp(minY, noiseMin, noiseTop - 16);
         top = Mth.clamp(top, minY + 16, noiseTop);
         return new int[] {minY, top, ocean ? 1 : 0};
     }
 
-    private PreviewNoiseChunk noiseChunk(int bx, int bz, LevelHeightAccessor slice, Long2IntOpenHashMap surfaceCache,
-                                         DensityFunctions.BeardifierOrMarker beard) {
+    private PreviewNoiseChunk noiseChunk(int bx, int bz, LevelHeightAccessor slice, Long2IntOpenHashMap surfaceCache) {
         NoiseSettings ns = settings.noiseSettings().clampToHeightAccessor(slice);
-        return new PreviewNoiseChunk(16 / ns.getCellWidth(), random, bx, bz, ns, settings, fluids, noise, surfaceCache, beard);
+        return new PreviewNoiseChunk(16 / ns.getCellWidth(), random, bx, bz, ns, settings, fluids, noise, surfaceCache);
     }
 
     /** Biomes, noise and surface of the blocks minY (inclusive) to top (exclusive), as a ProtoChunk of that height. */
-    private ProtoChunk fill(ChunkPos pos, int minY, int top, Long2IntOpenHashMap surfaceCache, DensityFunctions.BeardifierOrMarker beard) {
+    private ProtoChunk fill(ChunkPos pos, int minY, int top, Long2IntOpenHashMap surfaceCache) {
         LevelHeightAccessor height = LevelHeightAccessor.create(minY, top - minY);
         ProtoChunk proto = new ProtoChunk(pos, UpgradeData.EMPTY, height, biomes, null);
-        PreviewNoiseChunk nc = noiseChunk(pos.getMinBlockX(), pos.getMinBlockZ(), height, surfaceCache, beard);
+        PreviewNoiseChunk nc = noiseChunk(pos.getMinBlockX(), pos.getMinBlockZ(), height, surfaceCache);
         proto.getOrCreateNoiseChunk(c -> nc);
         long p0 = System.nanoTime();
         gen.doCreateBiomes(Blender.empty(), random, noStructures, proto);
@@ -595,7 +584,9 @@ public final class PreviewBuilder {
         BitSet emptyBlock = new BitSet();
         List<byte[]> blockArrays = new ArrayList<>();
         if (light) {
+            int c = Cost.start(Cost.Part.LIGHT);
             PreviewLight.Result lit = PreviewLight.compute(this, sections, topSection, heights[0], around); // WORLD_SURFACE
+            Cost.end(c);
             int lightSections = Math.min(sectionsCount, topSection + 2);
             if (skyLight) {
                 emptySky.set(0);

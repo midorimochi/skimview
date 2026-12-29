@@ -136,6 +136,16 @@ public final class PreviewCommands {
         return list;
     }
 
+    /** The previews of an area wait for no structure, but a test wants them all. @return the number of starts */
+    private static int findStructures(PreviewBuilder b, List<ChunkPos> chunks) {
+        if (b.structures == null) {
+            return 0;
+        }
+        ChunkPos a = chunks.getFirst();
+        ChunkPos z = chunks.getLast();
+        return b.structures.startsIn(a.x - 9, a.z - 9, z.x + 9, z.z + 9).size();
+    }
+
     // ---------------------------------------------------------------- previewtest
 
     /** Builds the area without loading anything: one thread, then the whole worker pool. Runs off the server thread. */
@@ -173,6 +183,11 @@ public final class PreviewCommands {
         lines.add("previewtest " + store.level.dimension().location() + " " + n + " chunks from " + chunks.get(0) + " ("
                 + (b.slices ? "surface slices" : "full height") + (b.structures != null ? ", with structures" : "") + ")");
 
+        long s0 = System.nanoTime();
+        int starts = findStructures(b, chunks);
+        if (b.structures != null) {
+            lines.add(String.format("structures around the area: %d, found in %.2f s", starts, (System.nanoTime() - s0) / 1e9));
+        }
         for (var a : PreviewBuilder.PHASE) {
             a.reset();
         }
@@ -227,6 +242,16 @@ public final class PreviewCommands {
             double vAll = runOnPool(pool, chunks, v4::build, built);
             lines.add(String.format("with vegetation, pool (%d threads): %.2f s = %.0f chunks/s (%.2f ms each)", poolThreads(), vAll, n / vAll,
                     vAll * 1000 / n));
+        }
+        if (Cost.ON && store.vegetation != null) {
+            for (int threads : new int[] {1, 2, 4, 6, 8, 12, 8, 6, 4, 2, 1}) {
+                pool.resize(threads);
+                Thread.sleep(300);
+                PreviewVegetation v = new PreviewVegetation(b);
+                double secs = runOnPool(pool, chunks, v::build, new AtomicReferenceArray<>(n));
+                lines.add(String.format("SCALE %d threads: %.2f s = %.0f chunks/s", threads, secs, n / secs));
+            }
+            pool.resize(poolThreads());
         }
         if (b.slices) {
             double full = runOnPool(pool, chunks, p -> b.build(p, PreviewBuilder.Mode.FULL), new AtomicReferenceArray<>(n));
@@ -429,6 +454,7 @@ public final class PreviewCommands {
         int n = chunks.size();
         List<String> lines = new ArrayList<>();
 
+        findStructures(b, chunks);
         // previews (and the whole-height reference) on a few threads of their own
         ExecutorService ex = Executors.newFixedThreadPool(4);
         List<CompletableFuture<PreviewChunk>> pf = new ArrayList<>();

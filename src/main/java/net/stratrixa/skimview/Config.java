@@ -120,7 +120,8 @@ public final class Config {
                 .defineInRange("previewCacheChunks", 1024, 16, 65536);
         PREVIEW_STRUCTURES = b.comment("Also show structures (villages, outposts, shipwrecks, End cities, those of other mods and data packs) in the",
                         "preview terrain, where the real ones will be: buildings only, no mobs, nothing in the chests. Underground",
-                        "structures are left out. Read when a world starts.")
+                        "structures are left out. The ground comes first: a structure may show up a moment after it. Read when a world",
+                        "starts.")
                 .define("previewStructures", true);
         PREVIEW_WARMUP_CHUNKS = b.comment("Once per game, build this many preview chunks per dimension in the background (behind any real work) and",
                         "throw them away, so that Java has compiled the preview code before the first fast flight. A dedicated server",

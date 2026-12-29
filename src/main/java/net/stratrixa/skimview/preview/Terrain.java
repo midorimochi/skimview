@@ -1,6 +1,5 @@
 package net.stratrixa.skimview.preview;
 
-import java.util.List;
 import java.util.Set;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
@@ -18,8 +17,6 @@ final class Terrain {
     static final int KINDS = 4;
 
     final LevelChunkSection[] sections;
-    /** The structure starts that reach into the chunk, in the order they are placed. */
-    final List<PreviewStructures.Start> structures;
     final int computedMinY;
     final int computedTop;
     final int retries;
@@ -29,10 +26,9 @@ final class Terrain {
     /** Biomes of the computed sections. Null like heights. */
     final Set<Holder<Biome>> biomes;
 
-    Terrain(LevelChunkSection[] sections, List<PreviewStructures.Start> structures, int computedMinY, int computedTop, int retries,
+    Terrain(LevelChunkSection[] sections, int computedMinY, int computedTop, int retries,
             boolean ocean, int[][] heights, Set<Holder<Biome>> biomes) {
         this.sections = sections;
-        this.structures = structures;
         this.computedMinY = computedMinY;
         this.computedTop = computedTop;
         this.retries = retries;

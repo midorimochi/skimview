@@ -46,6 +46,8 @@ public final class Previews {
     static final AtomicInteger WARMED = new AtomicInteger();
     /** Preview packets the feeder sent (server thread). */
     public static long sent;
+    /** Chunks sent again because a structure turned up in them (server thread). */
+    public static long shownAgain;
 
     private static final FallbackSource SOURCE = new FallbackSource() {
         @Nullable
@@ -60,19 +62,6 @@ public final class Previews {
             return supports(level);
         }
 
-        @Override
-        public boolean mayWait(ServerLevel level) {
-            PreviewStore s = existing(level);
-            return s != null && s.builder.structures != null;
-        }
-
-        @Nullable
-        @Override
-        public java.util.concurrent.CompletableFuture<?> prepare(ServerLevel level, ChunkPos pos, int cls) {
-            PreviewStore s = existing(level);
-            BuildPool pool = StandIns.pool();
-            return s == null || pool == null || s.builder.structures == null ? null : s.builder.structures.pending(pos, pool, cls);
-        }
     };
 
     private Previews() {}
@@ -129,39 +118,41 @@ public final class Previews {
                         store(level);
                     }
                 }
-                if (event.getServer().getTickCount() % 20 == 0) {
-                    scout();
-                }
             }
         } catch (Throwable t) {
             logOnce("preview tick failed", t);
         }
     }
 
-    /** Where each player was when the structures around it were last looked for. Server thread. */
-    private static final java.util.Map<java.util.UUID, Long> SCOUTED = new java.util.HashMap<>();
+    /** Chunks whose previews lack a structure that was found just now; {@code nanos}: System.nanoTime after they were dropped. */
+    public record Change(ServerLevel level, long[] chunks, long nanos) {}
 
-    /** Structures around players are found before they take off, one player per second. */
-    private static void scout() {
-        BuildPool pool = StandIns.pool();
-        if (pool == null) {
-            return;
+    static final java.util.concurrent.ConcurrentLinkedQueue<Change> CHANGES = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    /** The next change, or null. Server thread. */
+    @Nullable
+    public static Change nextChange() {
+        return CHANGES.poll();
+    }
+
+    /**
+     * Where a player looks, for the structures around it. One that has just come into the world is left alone while that
+     * loads, unless it flies.
+     *
+     * @param fx where it is heading for (chunks)
+     */
+    public static void look(ServerLevel level, net.minecraft.server.level.ServerPlayer player, int x, int z, double fx, double fz, int view, boolean flying) {
+        PreviewStore s = existing(level);
+        if (s != null && s.builder.structures != null && Config.PREVIEW_TERRAIN.get() && (flying || player.tickCount > WARM_UP_AFTER_TICKS)) {
+            s.builder.structures.finder().look(player.getUUID(), x, z, fx, fz, view, flying);
         }
-        for (Map.Entry<ServerLevel, Optional<PreviewStore>> e : STORES.entrySet()) {
-            PreviewStructures structures = e.getValue().map(s -> s.builder.structures).orElse(null);
-            if (structures == null) {
-                continue;
-            }
-            for (net.minecraft.server.level.ServerPlayer p : e.getKey().players()) {
-                long at = p.chunkPosition().toLong() ^ e.getKey().dimension().hashCode();
-                Long last = SCOUTED.get(p.getUUID());
-                if (p.tickCount > WARM_UP_AFTER_TICKS && (last == null || last != at)) {
-                    int view = Math.min(e.getKey().getServer().getPlayerList().getViewDistance(), p.requestedViewDistance());
-                    if (structures.scout(p.chunkPosition(), view + PreviewStructures.REACH + 2, pool)) {
-                        SCOUTED.put(p.getUUID(), at);
-                    }
-                    break;
-                }
+    }
+
+    /** The player left, or is in another dimension now. */
+    public static void lookAway(java.util.UUID player) {
+        for (Optional<PreviewStore> s : STORES.values()) {
+            if (s.isPresent() && s.get().builder.structures != null) {
+                s.get().builder.structures.finder().forget(player);
             }
         }
     }
@@ -173,7 +164,7 @@ public final class Previews {
         }
         STORES.clear();
         warmUpWaiting.clear();
-        SCOUTED.clear();
+        CHANGES.clear();
         LOGGED.clear();
         PreviewVegetation.forgetDisabled();
         PreviewStructures.forgetDisabled();
@@ -327,6 +318,9 @@ public final class Previews {
     public static PreviewTicket requestPacket(ServerLevel level, long key, boolean near, double score, boolean includeBlockEntities,
                                               Consumer<PreviewTicket.Outcome> done) {
         PreviewStore s = supports(level) ? store(level) : null;
+        if (s != null && s.builder.structures != null) {
+            s.builder.structures.finder().asked(net.minecraft.world.level.ChunkPos.getX(key), net.minecraft.world.level.ChunkPos.getZ(key));
+        }
         return s == null ? null : s.requestPacket(key, near ? BuildPool.CLASS_NEAR : BuildPool.CLASS_VISUAL, score, includeBlockEntities, done);
     }
 
@@ -363,7 +357,7 @@ public final class Previews {
         sent = 0;
         PreviewVegetation.QUICK.set(0);
         PreviewVegetation.QUICK_MISSING.set(0);
-        PreviewVegetation.QUICK_NO_START.set(0);
+        shownAgain = 0;
         PreviewStructures.resetStats();
     }
 
@@ -392,7 +386,7 @@ public final class Previews {
                     off.isEmpty() ? "" : " " + off));
         }
         if (STORES.values().stream().anyMatch(s -> s.isPresent() && s.get().builder.structures != null)) {
-            lines.add(PreviewStructures.statusLine() + "; built for the server thread before a structure was known " + PreviewVegetation.QUICK_NO_START.get());
+            lines.add(PreviewStructures.statusLine() + "; chunks shown again for a structure found later " + shownAgain);
         }
         return lines;
     }

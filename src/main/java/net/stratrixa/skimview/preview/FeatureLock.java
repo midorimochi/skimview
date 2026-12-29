@@ -35,6 +35,10 @@ public final class FeatureLock {
         @Override
         protected Boolean computeValue(Class<?> type) {
             String n = type.getName();
+            // Lithostitched's jigsaw structures (villages of many packs) keep everything they change in the layout itself
+            if (n.startsWith("dev.worldgen.lithostitched.")) {
+                return true;
+            }
             return n.startsWith("net.minecraft.") && !n.startsWith(STRUCTURES + "Stronghold") && !n.startsWith(STRUCTURES + "NetherFortress")
                     && !n.startsWith(STRUCTURES + "JungleTemplePiece");
         }
@@ -54,7 +58,7 @@ public final class FeatureLock {
         return isVanilla(feature.getClass());
     }
 
-    /** Vanilla's, and safe to run in two places at once. */
+    /** Vanilla's (or known to be as careful), and safe to run in two places at once. */
     static boolean isVanilla(Class<?> type) {
         return VANILLA.get(type);
     }
@@ -125,7 +129,22 @@ public final class FeatureLock {
         if (t.getPriority() < Thread.NORM_PRIORITY) {
             t.setPriority(Thread.NORM_PRIORITY);
         }
+        int c = Cost.start(Cost.Part.LAYOUT_LOCK);
         STRUCTURE_LOCK.writeLock().lock();
+        Cost.end(c);
+    }
+
+    /** The same for a chunk that need not have its structures now: false if it would have to wait for more than a moment. */
+    static boolean tryLockStructuresAlone() {
+        int c = Cost.start(Cost.Part.LAYOUT_LOCK);
+        try {
+            return STRUCTURE_LOCK.writeLock().tryLock(2, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            Cost.end(c);
+        }
     }
 
     static void unlockStructuresAlone() {
@@ -139,18 +158,21 @@ public final class FeatureLock {
         }
     }
 
-    /** The height of the level for laying out a structure under the write lock: asked for again and again on the way. */
+    /** The height of the level for laying out a structure: asked for again and again on the way. */
     static final class LayoutHeight implements LevelHeightAccessor {
         private final LevelHeightAccessor height;
         /** The layout was told to stop. A mod may have caught that or put it into an exception of its own. */
         boolean gaveUp;
+        /** The world stops. */
+        private final java.util.function.BooleanSupplier ending;
 
-        LayoutHeight(LevelHeightAccessor height) {
+        LayoutHeight(LevelHeightAccessor height, java.util.function.BooleanSupplier ending) {
             this.height = height;
+            this.ending = ending;
         }
 
         private void look() {
-            if (REAL_WAITING.get() > 0) {
+            if (REAL_WAITING.get() > 0 && STRUCTURE_LOCK.isWriteLockedByCurrentThread() || ending.getAsBoolean()) {
                 gaveUp = true;
                 throw new MakeWay();
             }

@@ -24,20 +24,17 @@ final class PreviewNoiseChunk extends NoiseChunk {
     /** Shared with the probe chunk of the same build (same column positions). Not thread-safe: one build only. */
     private final Long2IntOpenHashMap surface;
     private final RandomState random;
-    private final DensityFunctions.BeardifierOrMarker beard;
     /** finalDensity with this chunk's caches (2D parts come from the flat caches). Made on first use. */
     private DensityFunction finalDensity;
 
     PreviewNoiseChunk(int cellCountXZ, RandomState random, int minBlockX, int minBlockZ, NoiseSettings slice,
-                      NoiseGeneratorSettings settings, Aquifer.FluidPicker fluids, NoiseSettings full, Long2IntOpenHashMap surface,
-                      DensityFunctions.BeardifierOrMarker beard) {
-        super(cellCountXZ, random, minBlockX, minBlockZ, slice, beard, settings, fluids, Blender.empty());
+                      NoiseGeneratorSettings settings, Aquifer.FluidPicker fluids, NoiseSettings full, Long2IntOpenHashMap surface) {
+        super(cellCountXZ, random, minBlockX, minBlockZ, slice, DensityFunctions.BeardifierMarker.INSTANCE, settings, fluids, Blender.empty());
         this.fullMinY = full.minY();
         this.fullTop = full.minY() + full.height();
         this.step = full.getCellHeight();
         this.surface = surface;
         this.random = random;
-        this.beard = beard;
     }
 
     /** The final density at a point (in this chunk: with its caches). */
@@ -46,9 +43,7 @@ final class PreviewNoiseChunk extends NoiseChunk {
             finalDensity = random.router().finalDensity().mapAll(this::wrap);
         }
         PreviewBuilder.PHASE[5].increment();
-        DensityFunction.SinglePointContext at = new DensityFunction.SinglePointContext(x, y, z);
-        double d = finalDensity.compute(at);
-        return beard == DensityFunctions.BeardifierMarker.INSTANCE ? d : d + beard.compute(at);
+        return finalDensity.compute(new DensityFunction.SinglePointContext(x, y, z));
     }
 
     @Override

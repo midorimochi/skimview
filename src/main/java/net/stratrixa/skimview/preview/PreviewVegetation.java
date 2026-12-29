@@ -52,8 +52,9 @@ import net.stratrixa.skimview.SkimView;
  *
  * <p>Whoever needs a part first computes it on its own thread; a thread only waits for a part that another thread is
  * computing right now, never for something queued. Terrain waits for nothing, overlays only for terrain and finished
- * chunks only for both, so this cannot deadlock (a terrain can wait for structure starts, which wait for nothing). The
- * server thread waits for at most one terrain ({@link #buildQuick}), and never for a structure start.
+ * chunks only for both, so this cannot deadlock. The server thread waits for at most one terrain ({@link #buildQuick}).
+ * Nobody waits for a structure: an overlay takes those that are known, and is dropped when another one turns up
+ * ({@link #forgetOverlay}).
  */
 final class PreviewVegetation {
     /** Steps whose features are placed. The others are underground, are structures, or do not show (ores, springs). */
@@ -68,7 +69,6 @@ final class PreviewVegetation {
     // statistics (any thread)
     static final AtomicLong QUICK = new AtomicLong();
     static final AtomicLong QUICK_MISSING = new AtomicLong();
-    static final AtomicLong QUICK_NO_START = new AtomicLong();
     /** Terrain, overlay and merge: count and ns, for previewtest. */
     static final LongAdder[] COST = {new LongAdder(), new LongAdder(), new LongAdder(), new LongAdder(), new LongAdder(), new LongAdder()};
     /** ns per feature id while {@link #profile} is on. */
@@ -129,7 +129,14 @@ final class PreviewVegetation {
             if (!isDone() && t != null && t.getPriority() < Thread.NORM_PRIORITY && Thread.currentThread().getPriority() >= Thread.NORM_PRIORITY) {
                 t.setPriority(Thread.NORM_PRIORITY);
             }
-            return join();
+            int c = isDone() ? -1 : Cost.start(Cost.Part.WAIT);
+            try {
+                return join();
+            } finally {
+                if (c >= 0) {
+                    Cost.end(c);
+                }
+            }
         }
     }
 
@@ -162,6 +169,10 @@ final class PreviewVegetation {
             if (map.get(key) == p) {
                 map.remove(key);
             }
+        }
+
+        synchronized void forget(long key) {
+            map.remove(key);
         }
 
         synchronized void clear() {
@@ -208,6 +219,17 @@ final class PreviewVegetation {
         overlays.clear();
     }
 
+    /** The ground of a chunk if it is there. */
+    @Nullable
+    Terrain knownTerrain(long key) {
+        return terrains.finished(key);
+    }
+
+    /** Another structure turned up in the chunk: whoever needs its overlay from now on makes a new one. */
+    void forgetOverlay(long key) {
+        overlays.forget(key);
+    }
+
     // ---------------------------------------------------------------- build
 
     /** Features are placed (else only structures). */
@@ -245,26 +267,7 @@ final class PreviewVegetation {
         if (missing > 0) {
             QUICK_MISSING.incrementAndGet();
         }
-        return merge(pos, quickTerrain(pos), around, null, t0);
-    }
-
-    /**
-     * Server thread: the terrain, but without waiting for a structure start (a big one takes a tenth of a second). While
-     * one is missing, the ground is made for those that are known, for this one use.
-     */
-    private Terrain quickTerrain(ChunkPos pos) {
-        if (b.structures == null) {
-            return terrain(pos);
-        }
-        Terrain t = terrains.finished(pos.toLong());
-        if (t != null) {
-            return t;
-        }
-        if (b.structures.ready(pos)) {
-            return terrain(pos);
-        }
-        QUICK_NO_START.incrementAndGet();
-        return b.terrain(pos, PreviewBuilder.Mode.PREVIEW, true);
+        return merge(pos, terrain(pos), around, null, t0);
     }
 
     private Terrain terrain(ChunkPos pos) {
@@ -276,7 +279,9 @@ final class PreviewVegetation {
 
     private Terrain makeTerrain(ChunkPos pos) {
         long t0 = System.nanoTime();
+        int c = Cost.start(Cost.Part.TERRAIN_REST);
         Terrain t = b.terrain(pos, PreviewBuilder.Mode.PREVIEW, true);
+        Cost.end(c);
         COST[0].increment();
         COST[1].add(System.nanoTime() - t0);
         return t;
@@ -284,6 +289,7 @@ final class PreviewVegetation {
 
     private PreviewChunk merge(ChunkPos pos, Terrain t, List<Overlay> around, @Nullable PreviewLight.Around lit, long t0) {
         long m0 = System.nanoTime();
+        int c = Cost.start(Cost.Part.MERGE);
         LevelChunkSection[] sections = t.sections.clone();
         boolean[] owned = new boolean[sections.length];
         List<PreviewBuilder.BlockEntityAt> blockEntities = new ArrayList<>();
@@ -329,6 +335,7 @@ final class PreviewVegetation {
             });
         }
         PreviewChunk done = b.finish(pos, t, sections, owned, blockEntities, lit != null, lit, t0);
+        Cost.end(c);
         COST[4].increment();
         COST[5].add(System.nanoTime() - m0);
         return done;
@@ -342,7 +349,9 @@ final class PreviewVegetation {
         long t0 = System.nanoTime();
         Overlay o;
         try {
+            int c = Cost.start(Cost.Part.FEATURES);
             o = decorate(pos, around);
+            Cost.end(c);
         } catch (Throwable t) {
             Previews.logOnce("placing the structures and vegetation of a preview chunk failed", t);
             o = Overlay.EMPTY;
@@ -353,13 +362,16 @@ final class PreviewVegetation {
     }
 
     private Overlay decorate(ChunkPos pos, Terrain[] around) {
-        List<PreviewStructures.Start> starts = around[4].structures;
+        List<PreviewStructures.Start> starts = b.structures == null ? List.of() : b.structures.touching(pos);
         boolean features = features();
         if (!features && starts.isEmpty()) {
             return Overlay.EMPTY;
         }
         Entry[][] plan = features ? plan(around) : NO_FEATURES;
         FeatureRegion region = new FeatureRegion(b, pos, around);
+        if (!starts.isEmpty() && GroundShape.apply(pos, starts, region)) {
+            region.groundDone();
+        }
         BlockPos origin = new BlockPos(pos.getMinBlockX(), b.levelMinY, pos.getMinBlockZ());
         WorldgenRandom random = new WorldgenRandom(new XoroshiroRandomSource(RandomSupport.generateUniqueSeed()));
         long seed = random.setDecorationSeed(b.level.getSeed(), origin.getX(), origin.getZ());
@@ -369,7 +381,7 @@ final class PreviewVegetation {
         int next = 0;
         for (int s = 0; s < STEPS.length; s++) {
             // in each step the structures come before the features
-            next = structures(pos, starts, next, STEPS[s], region, random, seed);
+            next = structures(pos, starts, next, STEPS[s], region, random, seed, lowest);
             for (Entry e : plan[s]) {
                 if (!DISABLED.isEmpty() && DISABLED.containsKey(e.id)) {
                     continue;
@@ -378,7 +390,9 @@ final class PreviewVegetation {
                 int mark = region.mark();
                 long f0 = timed ? System.nanoTime() : 0;
                 if (e.modded) {
+                    int c = Cost.start(Cost.Part.FEATURE_LOCK);
                     FeatureLock.LOCK.writeLock().lock();
+                    Cost.end(c);
                 }
                 FeatureLock.enter();
                 try {
@@ -397,13 +411,13 @@ final class PreviewVegetation {
                 }
             }
         }
-        structures(pos, starts, next, Integer.MAX_VALUE, region, random, seed);
+        structures(pos, starts, next, Integer.MAX_VALUE, region, random, seed, lowest);
         return region.overlay();
     }
 
     /** Places the starts from number {@code next} on whose step is not after {@code step}. @return the first one left */
     private int structures(ChunkPos pos, List<PreviewStructures.Start> starts, int next, int step, FeatureRegion region, WorldgenRandom random,
-                           long seed) {
+                           long seed, int lowest) {
         PreviewStructures.Info last = null;
         while (next < starts.size() && starts.get(next).info().step() <= step) {
             PreviewStructures.Start s = starts.get(next++);
@@ -411,7 +425,7 @@ final class PreviewVegetation {
                 last = s.info();
                 random.setFeatureSeed(seed, last.index(), last.step());
             }
-            b.structures.place(s, region, b.structures.manager(pos, starts), random, pos);
+            b.structures.place(s, region, b.structures.manager(pos, starts), random, pos, lowest);
         }
         return next;
     }

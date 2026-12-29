@@ -5,6 +5,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import net.stratrixa.skimview.preview.Cost;
 
 /**
  * Worker threads with one priority queue: lower class first (the ground around a fast player, then stand-in contents
@@ -62,6 +63,18 @@ public final class BuildPool {
                 }
             }
         };
+    }
+
+    /** Developer diagnostics (previewtest with -Dskimview.cost=true): another number of threads for the jobs that follow. */
+    public void resize(int threads) {
+        if (threads > executor.getMaximumPoolSize()) {
+            executor.setMaximumPoolSize(threads);
+            executor.setCorePoolSize(threads);
+        } else {
+            executor.setCorePoolSize(threads);
+            executor.setMaximumPoolSize(threads);
+        }
+        executor.prestartAllCoreThreads();
     }
 
     public long nextSeq() {
@@ -172,7 +185,9 @@ public final class BuildPool {
         @Override
         protected void compute() {
             if (target.claim()) {
+                Cost.job(target);
                 target.compute();
+                Cost.jobEnd();
             }
         }
 
@@ -236,7 +251,9 @@ public final class BuildPool {
         @Override
         public final void run() {
             if (claim()) {
+                Cost.job(this);
                 compute();
+                Cost.jobEnd();
             }
         }
 

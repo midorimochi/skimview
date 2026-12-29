@@ -1303,6 +1303,21 @@ public final class StandIns {
     }
 
     /**
+     * A structure turned up in a chunk whose preview may be a stand-in already: it is made again. Where Sable has seen the
+     * old one its sections are redone after that. Server thread.
+     */
+    public static void onPreviewChange(ServerLevel level, long key) {
+        StandInStore s = STORES.get(level);
+        if (s == null || !s.contains(key) || !s.preview(key)) {
+            return;
+        }
+        s.invalidate(key);
+        if (sable && s.handedOut.contains(key) && inOuterZone(level, ChunkPos.getX(key), ChunkPos.getZ(key))) {
+            s.airPending.add(key);
+        }
+    }
+
+    /**
      * ChunkEvent.Unload: the saved data changes now. Near an active player the chunk being unloaded becomes the stand-in
      * right away (its blocks are exactly what is being saved), so reading it again needs no disk read.
      */

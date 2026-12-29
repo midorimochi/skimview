@@ -18,14 +18,12 @@ final class EarlyClasses {
             LONGS + "Long2DoubleMap$FastEntrySet", LONGS + "Long2IntMap$Entry", LONGS + "LongArrays", LONGS + "LongSets$EmptySet",
             OBJECTS + "Reference2IntOpenHashMap$KeySet", OBJECTS + "Reference2IntOpenHashMap$KeyIterator",
             OBJECTS + "Reference2ObjectOpenHashMap$MapEntrySet", OBJECTS + "Reference2ObjectOpenHashMap$EntryIterator",
-            OBJECTS + "Reference2ObjectOpenHashMap$MapEntry", "net.minecraft.world.level.levelgen.Beardifier",
-            "net.minecraft.world.level.levelgen.Beardifier$Rigid", "net.minecraft.world.level.levelgen.SurfaceSystem",
+            OBJECTS + "Reference2ObjectOpenHashMap$MapEntry", "net.minecraft.world.level.levelgen.SurfaceSystem",
             OURS + "standin.Lifter", OURS + "standin.Deferred", OURS + "standin.StandInChunk", OURS + "standin.StandInContent",
-            OURS + "standin.StandInStore$Entry", OURS + "standin.StandInStore$Build", OURS + "standin.StandInStore$Prepare",
+            OURS + "standin.StandInStore$Entry", OURS + "standin.StandInStore$Build",
             OURS + "standin.StandInStore$Outcome", OURS + "standin.DiskContent", OURS + "standin.DiskContent$Parsed",
-            OURS + "preview.PreviewTicket", OURS + "preview.PreviewTicket$Outcome", OURS + "preview.PreviewStore$Rest",
-            OURS + "preview.PreviewStore$PacketJob", OURS + "preview.PreviewStructures$Ground", OURS + "preview.PreviewStructures$View",
-            OURS + "preview.PreviewStructures$Found", OURS + "preview.PreviewStructures$References"};
+            OURS + "preview.PreviewTicket", OURS + "preview.PreviewTicket$Outcome",
+            OURS + "preview.PreviewStore$PacketJob", OURS + "preview.PreviewStructures$View"};
 
     private EarlyClasses() {}
 

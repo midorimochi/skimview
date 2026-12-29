@@ -42,6 +42,22 @@ final class PreviewStore {
         this.vegetation = vegetation;
         this.server = level.getServer();
         this.access = level.registryAccess();
+        if (builder.structures != null && vegetation != null) {
+            builder.structures.start(this::structuresFound, vegetation::knownTerrain);
+        }
+    }
+
+    /** Structures turned up in these chunks: what was made of them is out of date. Any thread. */
+    private void structuresFound(long[] keys) {
+        for (long key : keys) {
+            vegetation.forgetOverlay(key);
+        }
+        synchronized (this) {
+            for (long key : keys) {
+                builds.remove(key);
+            }
+        }
+        Previews.CHANGES.add(new Previews.Change(level, keys, System.nanoTime()));
     }
 
     /** Computes a preview chunk on this thread, with trees and structures if they are on. */
@@ -70,10 +86,6 @@ final class PreviewStore {
         /** System.nanoTime when the build started and ended (diagnostics). */
         volatile long buildStart;
         volatile long buildEnd;
-        /** The rest of the work while structure starts around the chunk are made (see {@link #park}). */
-        @Nullable
-        private volatile Rest parked;
-
         Build(long key, int cls, double score, BuildPool pool) {
             super(cls, score, pool.nextSeq());
             this.key = key;
@@ -96,44 +108,7 @@ final class PreviewStore {
             if (!wanted()) {
                 return;
             }
-            BuildPool pool = StandIns.pool();
-            if (!forced && builder.structures != null && pool != null) {
-                CompletableFuture<Void> starts = builder.structures.pending(new ChunkPos(key), pool, wantedClass());
-                if (starts != null) {
-                    park(starts, pool);
-                    return;
-                }
-            }
             buildNow();
-        }
-
-        /** What the ticket of this build must raise to be served sooner. */
-        BuildPool.Job current() {
-            Rest r = parked;
-            return r != null ? r : this;
-        }
-
-        /** Structure starts are missing: this worker goes on with other chunks, and the build comes back to the pool after them. */
-        private void park(CompletableFuture<Void> starts, BuildPool pool) {
-            Rest r = new Rest(this, wantedClass(), Double.MAX_VALUE, pool); // the tickets give it its place
-            synchronized (this) {
-                parked = r;
-                for (PreviewTicket t : tickets) {
-                    t.job = r;
-                    pool.promote(r, t.cls, t.score);
-                }
-            }
-            if (forced && r.claim()) {
-                buildNow(); // a stand-in asked for it just now and may not have seen the parked rest
-                return;
-            }
-            starts.whenComplete((v, e) -> {
-                try {
-                    pool.submit(r);
-                } catch (Throwable t) {
-                    r.cancel();
-                }
-            });
         }
 
         /** False (and all told) if nobody wants this chunk any more. */
@@ -207,28 +182,6 @@ final class PreviewStore {
         }
     }
 
-    /** The second half of a build that waited for structure starts. */
-    private static final class Rest extends BuildPool.Job {
-        private final Build build;
-
-        Rest(Build build, int cls, double score, BuildPool pool) {
-            super(cls, score, pool.nextSeq());
-            this.build = build;
-        }
-
-        @Override
-        protected void compute() {
-            if (build.wanted()) {
-                build.buildNow();
-            }
-        }
-
-        @Override
-        protected void onCancelled() {
-            build.onCancelled();
-        }
-    }
-
     /**
      * Encodes the packet for one ticket on a worker. The preview is built already, so this is short: it goes ahead of
      * every build of its class (a near ticket's encoding ahead of everything).
@@ -265,6 +218,7 @@ final class PreviewStore {
             return;
         }
         PreviewTicket.Outcome o;
+        int c = Cost.start(Cost.Part.PACKET);
         try {
             PreviewChunk.Packet p = pc.packet(access, t.includeBlockEntities);
             Previews.countPacket(p.bytes());
@@ -273,6 +227,7 @@ final class PreviewStore {
             Previews.logOnce("encoding a preview chunk packet failed", e);
             o = new PreviewTicket.Outcome(null, 0, 0, false, e);
         }
+        Cost.end(c);
         t.deliver(o);
     }
 
@@ -334,12 +289,7 @@ final class PreviewStore {
         if (b.claim()) {
             b.compute();
         } else {
-            Rest rest = b.parked;
-            if (rest != null && rest.claim()) {
-                b.buildNow();
-            } else {
-                b.current().hurry();
-            }
+            b.hurry();
         }
         try {
             return b.result.join();
@@ -367,11 +317,10 @@ final class PreviewStore {
             b = builds.getAndMoveToLast(key);
         }
         if (b != null) {
+            t.job = b;
             if (b.attach(t)) {
                 // a build queued earlier (maybe with a place that is out of date now): at least as early as this ticket
-                BuildPool.Job j = b.current();
-                t.job = j;
-                pool.promote(j, cls, score);
+                pool.promote(b, cls, score);
                 return t;
             }
             if (b.result.isDone() && !b.result.isCompletedExceptionally()) {
@@ -449,7 +398,7 @@ final class PreviewStore {
             vegetation.clear();
         }
         if (builder.structures != null) {
-            builder.structures.clear();
+            builder.structures.close();
         }
     }
 

@@ -56,6 +56,11 @@ final class PlayerState {
     /** Preview packet requests not answered yet (withdrawn when the chunk is forgotten). */
     final Long2ObjectOpenHashMap<PreviewTicket> previews = new Long2ObjectOpenHashMap<>();
 
+    /** Previews sent (or asked for) that lack a structure found since: the time (System.nanoTime) it was found. */
+    final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap outdated = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
+    /** Requests for the new previews of those. The client keeps the old one until then. */
+    final Long2ObjectOpenHashMap<PreviewTicket> again = new Long2ObjectOpenHashMap<>();
+
     // smoothed speed in chunks per second
     boolean hasLastPos;
     double lastX;
@@ -126,15 +131,27 @@ final class PlayerState {
         if (t != null) {
             t.cancel();
         }
+        outdated.remove(key);
+        t = again.remove(key);
+        if (t != null) {
+            t.cancel();
+        }
     }
 
     /** The state is dropped: withdraw every preview request. */
     void cancelPreviews() {
-        if (previews.isEmpty()) {
+        net.stratrixa.skimview.preview.Previews.lookAway(id);
+        cancelAll(previews);
+        cancelAll(again);
+        outdated.clear();
+    }
+
+    private static void cancelAll(Long2ObjectOpenHashMap<PreviewTicket> tickets) {
+        if (tickets.isEmpty()) {
             return;
         }
-        PreviewTicket[] all = previews.values().toArray(new PreviewTicket[0]);
-        previews.clear();
+        PreviewTicket[] all = tickets.values().toArray(new PreviewTicket[0]);
+        tickets.clear();
         for (PreviewTicket t : all) {
             t.cancel();
         }

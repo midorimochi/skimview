@@ -77,6 +77,8 @@ public final class FeatureRegion implements WorldGenLevel {
     private final boolean[][] owned = new boolean[9][];
     /** Live heights by {@link Terrain#kind}; the _WG types stay those of the terrain, as in vanilla. */
     private final int[][][] heights = new int[9][][];
+    /** What the _WG types answer: the ground before structures and features. */
+    private final int[][][] groundHeights = new int[9][][];
     private final RegionChunk[] chunks = new RegionChunk[9];
     private final BiomeManager biomeManager;
     private final int minY;
@@ -103,6 +105,7 @@ public final class FeatureRegion implements WorldGenLevel {
         for (int i = 0; i < 9; i++) {
             sections[i] = terrain[i].sections;
             heights[i] = terrain[i].heights;
+            groundHeights[i] = terrain[i].heights;
         }
         this.biomeManager = new BiomeManager(this, BiomeManager.obfuscateSeed(level.getSeed()));
     }
@@ -242,6 +245,15 @@ public final class FeatureRegion implements WorldGenLevel {
 
     // ---------------------------------------------------------------- structures
 
+    /** The blocks written so far belong to the ground. */
+    void groundDone() {
+        int[][] h = new int[Terrain.KINDS][];
+        for (int k = 0; k < Terrain.KINDS; k++) {
+            h[k] = heights[4][k].clone();
+        }
+        groundHeights[4] = h;
+    }
+
     void structures(boolean on) {
         structures = on;
         unsettled.clear();
@@ -341,7 +353,7 @@ public final class FeatureRegion implements WorldGenLevel {
         if (i < 0) {
             return minY;
         }
-        int[][] h = type == Heightmap.Types.WORLD_SURFACE_WG || type == Heightmap.Types.OCEAN_FLOOR_WG ? terrain[i].heights : heights[i];
+        int[][] h = type == Heightmap.Types.WORLD_SURFACE_WG || type == Heightmap.Types.OCEAN_FLOOR_WG ? groundHeights[i] : heights[i];
         return h[Terrain.kind(type)][(x & 15) + (z & 15) * 16];
     }
 

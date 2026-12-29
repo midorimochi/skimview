@@ -17,6 +17,7 @@
     "EndCityPiecesMixin",
     "ConfiguredFeatureMixin",
     "StructureMixin",
+    "BaseHeightMixin",
     "StructureStartMixin",
     "TemplateStructurePieceMixin",
     "CappedProcessorMixin",
