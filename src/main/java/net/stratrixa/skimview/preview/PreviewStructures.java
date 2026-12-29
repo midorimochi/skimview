@@ -29,6 +29,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
@@ -132,7 +133,9 @@ public final class PreviewStructures {
     private final NoiseBasedChunkGenerator gen;
     private final ChunkGeneratorStructureState state;
     private final RandomState random;
-    private final StructureTemplateManager templates;
+    /** The resources {@link #templates} were read from: /reload brings new ones. */
+    private ResourceManager resources;
+    private StructureTemplateManager templates;
     private final RegistryAccess access;
     private final LevelHeightAccessor height;
     private final Map<Structure, Info> infos;
@@ -157,7 +160,6 @@ public final class PreviewStructures {
         this.gen = gen;
         this.state = level.getChunkSource().getGeneratorState();
         this.random = level.getChunkSource().randomState();
-        this.templates = level.getStructureManager();
         this.access = level.registryAccess();
         this.height = LevelHeightAccessor.create(level.getMinBuildHeight(), level.getHeight());
         this.infos = infos;
@@ -487,6 +489,15 @@ public final class PreviewStructures {
         return height instanceof FeatureLock.LayoutHeight h && h.gaveUp;
     }
 
+    private synchronized StructureTemplateManager templates() {
+        ResourceManager now = level.getServer().getResourceManager();
+        if (templates == null || resources != now) {
+            resources = now;
+            templates = PreviewTemplates.create(level.getServer(), now);
+        }
+        return templates;
+    }
+
     private Made layout(Info i, ChunkPos pos, LevelHeightAccessor height) {
         if (DISABLED.containsKey(i.id)) {
             return Made.UNKNOWN;
@@ -500,7 +511,7 @@ public final class PreviewStructures {
         try {
             if (!i.visible) {
                 // only part of the pick among the structures of its set: all of its pieces are not needed
-                boolean there = i.structure.findValidGenerationPoint(new Structure.GenerationContext(access, gen, gen.getBiomeSource(), random, templates,
+                boolean there = i.structure.findValidGenerationPoint(new Structure.GenerationContext(access, gen, gen.getBiomeSource(), random, templates(),
                         state.getLevelSeed(), pos, height, i.structure.biomes()::contains)).isPresent();
                 if (gaveUp(height)) {
                     throw new FeatureLock.MakeWay();
@@ -508,7 +519,7 @@ public final class PreviewStructures {
                 return there ? new Made(new Start(i, StructureStart.INVALID_START, true, false), false) : Made.NONE;
             }
             // the arguments of ChunkGenerator.tryGenerateStructure for a chunk without a start
-            s = i.structure.generate(access, gen, gen.getBiomeSource(), random, templates, state.getLevelSeed(), pos, 0, height,
+            s = i.structure.generate(access, gen, gen.getBiomeSource(), random, templates(), state.getLevelSeed(), pos, 0, height,
                     i.structure.biomes()::contains);
             if (s.isValid()) {
                 s.getBoundingBox(); // computed once and kept: before other threads see the start
@@ -596,11 +607,13 @@ public final class PreviewStructures {
      * StructureStart.placeInChunk into a preview. A structure whose code fails is taken back and left out from then on.
      * Mobs need the real level, which a preview does not give: a vanilla piece ends there (it makes its mobs last).
      */
-    void place(Start s, FeatureRegion region, StructureManager manager, WorldgenRandom random, ChunkPos pos, int lowest) {
+    void place(Start s, FeatureRegion region, StructureManager manager, WorldgenRandom random, ChunkPos pos, int lowest, boolean wait) {
         if (DISABLED.containsKey(s.info.id)) {
             return;
         }
-        if (s.modded && !FeatureLock.tryLockStructuresAlone()) {
+        if (s.modded && wait) {
+            FeatureLock.lockStructuresAlone();
+        } else if (s.modded && !FeatureLock.tryLockStructuresAlone()) {
             // real generation is at such a structure: this chunk is made again with it in a moment
             PUT_OFF.incrementAndGet();
             finder.later(pos.toLong());

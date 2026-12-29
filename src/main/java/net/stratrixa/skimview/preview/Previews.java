@@ -204,7 +204,7 @@ public final class Previews {
                 if (b != null) {
                     PreviewVegetation veg = null;
                     try {
-                        veg = new PreviewVegetation(b);
+                        veg = new PreviewVegetation(b, false);
                     } catch (Throwable t) {
                         logOnce("reading the features of " + level.dimension().location() + " failed; previews there have no trees", t);
                     }

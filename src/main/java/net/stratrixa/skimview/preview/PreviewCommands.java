@@ -215,7 +215,7 @@ public final class PreviewCommands {
         lines.add(String.format("pool (%d threads): %.2f s = %.0f chunks/s (%.2f ms each)", poolThreads(), all, n / all, all * 1000 / n));
         if (store.vegetation != null) {
             // caches of its own, so nothing is ready before; the chunks around the area add terrain (2 rows) and overlays (1 row)
-            PreviewVegetation v1 = new PreviewVegetation(b);
+            PreviewVegetation v1 = new PreviewVegetation(b, true);
             PreviewVegetation.resetCost();
             PreviewVegetation.profile = true;
             PreviewLight.NANOS.reset();
@@ -237,7 +237,7 @@ public final class PreviewCommands {
             lines.add("  features, ms per chunk: " + PreviewVegetation.PROFILE.entrySet().stream()
                     .sorted((x, y) -> Long.compare(y.getValue().sum(), x.getValue().sum())).limit(12)
                     .map(e -> String.format("%s %.3f", e.getKey(), e.getValue().sum() / 1e6 / overlays)).collect(Collectors.joining(", ")));
-            PreviewVegetation v4 = new PreviewVegetation(b);
+            PreviewVegetation v4 = new PreviewVegetation(b, true);
             built = new AtomicReferenceArray<>(n);
             double vAll = runOnPool(pool, chunks, v4::build, built);
             lines.add(String.format("with vegetation, pool (%d threads): %.2f s = %.0f chunks/s (%.2f ms each)", poolThreads(), vAll, n / vAll,
@@ -247,7 +247,7 @@ public final class PreviewCommands {
             for (int threads : new int[] {1, 2, 4, 6, 8, 12, 8, 6, 4, 2, 1}) {
                 pool.resize(threads);
                 Thread.sleep(300);
-                PreviewVegetation v = new PreviewVegetation(b);
+                PreviewVegetation v = new PreviewVegetation(b, true);
                 double secs = runOnPool(pool, chunks, v::build, new AtomicReferenceArray<>(n));
                 lines.add(String.format("SCALE %d threads: %.2f s = %.0f chunks/s", threads, secs, n / secs));
             }
@@ -460,7 +460,7 @@ public final class PreviewCommands {
         List<CompletableFuture<PreviewChunk>> pf = new ArrayList<>();
         List<CompletableFuture<PreviewChunk>> ff = new ArrayList<>();
         List<CompletableFuture<PreviewChunk>> vf = new ArrayList<>();
-        PreviewVegetation veg = store.vegetation == null ? null : new PreviewVegetation(b);
+        PreviewVegetation veg = store.vegetation == null ? null : new PreviewVegetation(b, true);
         try {
             for (ChunkPos p : chunks) {
                 pf.add(CompletableFuture.supplyAsync(() -> b.build(p), ex));

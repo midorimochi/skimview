@@ -95,6 +95,18 @@ public final class Cost {
         n.part = part;
     }
 
+    private static final long[] FEEDER = new long[4];
+
+    /** Server thread: one run of the feeder, and in it the time for the packets it sent. */
+    public static void feeder(long all, long sending, long sends) {
+        if (ON) {
+            FEEDER[0]++;
+            FEEDER[1] += all;
+            FEEDER[2] += sending;
+            FEEDER[3] += sends;
+        }
+    }
+
     /** @return what to give to {@link #end} */
     public static int start(Part part) {
         if (!ON) {
@@ -154,6 +166,8 @@ public final class Cost {
                 }
             }
             SkimView.LOGGER.info(b.toString());
+            SkimView.LOGGER.info("COSTFEEDER runs {} ms {} of it sending {} ms for {} packets", FEEDER[0], FEEDER[1] / 1_000_000, FEEDER[2] / 1_000_000,
+                    FEEDER[3]);
         }
     }
 }

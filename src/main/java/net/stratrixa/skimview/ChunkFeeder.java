@@ -231,7 +231,10 @@ final class ChunkFeeder {
         fastTravelTick(tick, behind);
         structuresFound();
         drainResults();
+        long t1 = System.nanoTime();
+        long s0 = sent + Previews.shownAgain;
         processResults(tick);
+        long t2 = System.nanoTime();
         if (catchUp || tick % Config.SCAN_INTERVAL_TICKS.get() == 0) {
             scan(tick);
         } else {
@@ -242,6 +245,7 @@ final class ChunkFeeder {
             pruneShared();
         }
         lastRunNanos = System.nanoTime();
+        net.stratrixa.skimview.preview.Cost.feeder(lastRunNanos - now, t2 - t1, sent + Previews.shownAgain - s0);
     }
 
     /** The server is behind when the feeder has not run for this long. */

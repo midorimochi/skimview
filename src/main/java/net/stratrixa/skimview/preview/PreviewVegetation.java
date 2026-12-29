@@ -76,6 +76,7 @@ final class PreviewVegetation {
     static volatile boolean profile;
 
     private final PreviewBuilder b;
+    private final boolean waits;
     private final ChunkGenerator generator;
     private final List<FeatureSorter.StepFeatureData> steps;
     private final boolean readable;
@@ -89,8 +90,10 @@ final class PreviewVegetation {
     /** A placed feature: its index in the step (part of the seed), and whether any part of it is a mod's. */
     private record Entry(PlacedFeature feature, String id, boolean modded, int index) {}
 
-    PreviewVegetation(PreviewBuilder b) {
+    /** @param waits a test: structures that real generation is busy with are waited for, not put off */
+    PreviewVegetation(PreviewBuilder b, boolean waits) {
         this.b = b;
+        this.waits = waits;
         this.generator = b.level.getChunkSource().getGenerator();
         List<FeatureSorter.StepFeatureData> list = List.of();
         boolean ok = false;
@@ -425,7 +428,7 @@ final class PreviewVegetation {
                 last = s.info();
                 random.setFeatureSeed(seed, last.index(), last.step());
             }
-            b.structures.place(s, region, b.structures.manager(pos, starts), random, pos, lowest);
+            b.structures.place(s, region, b.structures.manager(pos, starts), random, pos, lowest, waits);
         }
         return next;
     }
