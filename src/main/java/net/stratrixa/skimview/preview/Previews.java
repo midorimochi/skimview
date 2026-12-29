@@ -136,14 +136,14 @@ public final class Previews {
     }
 
     /**
-     * Where a player looks, for the structures around it. One that has just come into the world is left alone while that
-     * loads, unless it flies.
+     * Where a player looks, for the structures around it. One that has just come into the world is left alone for 15 s while
+     * that loads, unless it flies.
      *
      * @param fx where it is heading for (chunks)
      */
     public static void look(ServerLevel level, net.minecraft.server.level.ServerPlayer player, int x, int z, double fx, double fz, int view, boolean flying) {
         PreviewStore s = existing(level);
-        if (s != null && s.builder.structures != null && Config.PREVIEW_TERRAIN.get() && (flying || player.tickCount > WARM_UP_AFTER_TICKS)) {
+        if (s != null && s.builder.structures != null && Config.PREVIEW_TERRAIN.get()) {
             s.builder.structures.finder().look(player.getUUID(), x, z, fx, fz, view, flying);
         }
     }

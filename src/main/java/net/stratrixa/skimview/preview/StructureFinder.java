@@ -32,6 +32,8 @@ final class StructureFinder extends Thread {
     /** New regions looked through before the nearest start so far is made. */
     private static final int BITE = 24;
     private static final long IDLE_NANOS = 500_000_000L;
+    /** A player that has come into the world this long ago may be looked around. In real time: a busy server ticks slowly. */
+    private static final long SETTLED_NANOS = 15_000_000_000L;
 
     /** Where a player looks: the view around (x, z) in chunks, and the point (fx, fz) it is heading for. */
     private record Focus(int x, int z, double fx, double fz, int view, boolean flying) {}
@@ -44,6 +46,8 @@ final class StructureFinder extends Thread {
 
     private final PreviewStructures structures;
     private final Map<UUID, Focus> foci = new ConcurrentHashMap<>();
+    /** When each player was seen first. */
+    private final Map<UUID, Long> since = new ConcurrentHashMap<>();
     /** Regions in which a chunk was asked for. */
     private final Map<Long, Boolean> asked = new ConcurrentHashMap<>();
     /** Chunks whose structures could not be placed because real generation held the lock, and when to try again. */
@@ -63,6 +67,9 @@ final class StructureFinder extends Thread {
 
     /** The view of a player, every few ticks. */
     void look(UUID player, int x, int z, double fx, double fz, int view, boolean flying) {
+        if (System.nanoTime() - since.computeIfAbsent(player, k -> System.nanoTime()) < SETTLED_NANOS && !flying) {
+            return;
+        }
         Focus now = new Focus(x, z, fx, fz, view, flying);
         if (!now.equals(foci.put(player, now))) {
             wake();
@@ -71,6 +78,7 @@ final class StructureFinder extends Thread {
 
     void forget(UUID player) {
         foci.remove(player);
+        since.remove(player);
     }
 
     /** A chunk was asked for by a flying player. */

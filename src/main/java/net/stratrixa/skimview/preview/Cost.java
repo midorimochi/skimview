@@ -18,8 +18,8 @@ public final class Cost {
         PACKET, WAIT, OTHER
     }
 
-    /** Who asked: a flight, the look around a waiting player, or the warm-up. */
-    private static final String[] WHO = {"flight", "scout", "warmup"};
+    /** Who: the workers for a flight, the structure thread, the workers for the warm-up. */
+    private static final String[] WHO = {"flight", "finder", "warmup"};
     private static final int N = Part.values().length;
     private static final LongAdder[] WALL = new LongAdder[N * 3];
     private static final LongAdder[] CPU = new LongAdder[N * 3];
@@ -42,10 +42,10 @@ public final class Cost {
 
     private static final class Now {
         volatile int part = Part.OTHER.ordinal();
-        int who;
+        int who = Thread.currentThread() instanceof StructureFinder ? 1 : 0;
         long wall = System.nanoTime();
         long cpu = THREADS.getCurrentThreadCpuTime();
-        boolean worker = Thread.currentThread().getName().startsWith("skimview-standin");
+        boolean worker = Thread.currentThread().getName().startsWith("skimview-st");
     }
 
     private static final java.util.Map<Thread, Now> WORKERS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -137,7 +137,7 @@ public final class Cost {
         n.cpu = THREADS.getCurrentThreadCpuTime();
         n.part = Part.OTHER.ordinal();
         String c = j.getClass().getName();
-        n.who = c.contains("PreviewStructures$1") ? 1 : c.contains("Previews$") ? 2 : 0;
+        n.who = c.contains("Previews$") ? 2 : 0;
     }
 
     public static void jobEnd() {
