@@ -16,6 +16,7 @@ final class Terrain {
     /** The four block tests behind the six heightmap types. */
     static final int KINDS = 4;
 
+    /** The filler below and above the computed part is the same section in several places. */
     final LevelChunkSection[] sections;
     final int computedMinY;
     final int computedTop;
@@ -25,6 +26,8 @@ final class Terrain {
     final int[][] heights;
     /** Biomes of the computed sections. Null like heights. */
     final Set<Holder<Biome>> biomes;
+    /** Held to write sections (or biomes) of this terrain into a packet: writing one from two threads at once throws. */
+    final Object writing = new Object();
 
     Terrain(LevelChunkSection[] sections, int computedMinY, int computedTop, int retries,
             boolean ocean, int[][] heights, Set<Holder<Biome>> biomes) {
@@ -82,6 +85,15 @@ final class Terrain {
                         h[k][col] = minY + y + 1;
                         found |= 1 << k;
                     }
+                }
+            }
+        }
+        // on land three of them are the same, and nobody changes them
+        for (int k = 1; k < KINDS; k++) {
+            for (int j = 0; j < k; j++) {
+                if (java.util.Arrays.equals(h[k], h[j])) {
+                    h[k] = h[j];
+                    break;
                 }
             }
         }

@@ -39,7 +39,8 @@ final class PreviewLight {
     private static final int[] STEP = {LAYER, -LAYER, -SIDE, SIDE, -1, 1};
     /** Steps from each column to the chunk in the middle. */
     private static final byte[] DISTANCE = new byte[LAYER];
-    private static final byte[] BRIGHT = new byte[2048];
+    /** Full light everywhere. */
+    static final byte[] BRIGHT = new byte[2048];
 
     static {
         for (int z = 0; z < SIDE; z++) {

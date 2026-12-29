@@ -1,7 +1,5 @@
 package net.stratrixa.skimview.preview;
 
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -16,9 +14,6 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.LongArrayTag;
-import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
@@ -38,7 +33,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
-import net.minecraft.world.level.chunk.PalettedContainerRO;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -162,7 +156,10 @@ public final class PreviewBuilder {
         long t0 = System.nanoTime();
         Terrain t = terrain(pos, mode, false);
         boolean[] owned = new boolean[sectionsCount];
-        java.util.Arrays.fill(owned, true);
+        for (int i = 0; i < sectionsCount; i++) {
+            // the filler is one section in several places: copied before a change
+            owned[i] = (i == 0 || t.sections[i - 1] != t.sections[i]) && (i == sectionsCount - 1 || t.sections[i + 1] != t.sections[i]);
+        }
         return finish(pos, t, t.sections, owned, List.of(), true, null, t0);
     }
 
@@ -226,18 +223,19 @@ public final class PreviewBuilder {
         for (int i = 0; i < count; i++) {
             sections[first + i] = proto.getSection(i);
         }
+        // the same section wherever the filler is the same: nobody changes a section of a terrain, and these are most of its objects
+        BlockState last = null;
         for (int i = 0; i < first; i++) {
             int y0 = levelMinY + i * 16;
             BlockState fill = y0 < 0 ? fillDeepslate : fillStone;
             if (ocean && y0 >= seaFloorY && y0 < seaLevel) {
                 fill = fillFluid;
             }
-            sections[i] = new LevelChunkSection(new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, fill, PalettedContainer.Strategy.SECTION_STATES),
-                    copyBiomes(sections[first]));
+            sections[i] = fill == last ? sections[i - 1] : filler(fill, sections[first]);
+            last = fill;
         }
         for (int i = first + count; i < sectionsCount; i++) {
-            sections[i] = new LevelChunkSection(new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(),
-                    PalettedContainer.Strategy.SECTION_STATES), copyBiomes(sections[first + count - 1]));
+            sections[i] = i > first + count ? sections[i - 1] : filler(Blocks.AIR.defaultBlockState(), sections[i - 1]);
         }
 
         int computedMin = useSlices ? minY : noiseMin;
@@ -250,7 +248,12 @@ public final class PreviewBuilder {
             }
         }
         return new Terrain(sections, computedMin, computedTop, retries, ocean,
-                forFeatures ? Terrain.heights(sections, levelMinY) : null, set);
+                forFeatures ? Terrain.heights(sections, levelMinY) : null, set == null ? null : java.util.Set.copyOf(set));
+    }
+
+    /** A section of one block, with the biomes of another one (shared: they never change). */
+    private static LevelChunkSection filler(BlockState fill, LevelChunkSection biomes) {
+        return new LevelChunkSection(new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, fill, PalettedContainer.Strategy.SECTION_STATES), biomes.getBiomes());
     }
 
     /**
@@ -497,16 +500,10 @@ public final class PreviewBuilder {
         return false;
     }
 
-    @SuppressWarnings("unchecked")
-    private static PalettedContainerRO<Holder<Biome>> copyBiomes(LevelChunkSection s) {
-        PalettedContainerRO<Holder<Biome>> b = s.getBiomes();
-        return b instanceof PalettedContainer<?> pc ? (PalettedContainer<Holder<Biome>>) pc.copy() : b;
-    }
-
     record BlockEntityAt(int x, int y, int z, BlockEntityType<?> type) {}
 
     /**
-     * Snow and ice, heightmaps, light and the network form of the sections.
+     * Snow and ice, heightmaps and light.
      *
      * @param sections the finished blocks; changed here
      * @param owned    which of them belong to this build alone (the others are the terrain's: copied before a change)
@@ -560,18 +557,13 @@ public final class PreviewBuilder {
         }
 
         Map<Heightmap.Types, long[]> raw = new EnumMap<>(Heightmap.Types.class);
-        CompoundTag client = new CompoundTag();
         int bits = Mth.ceillog2(levelHeight + 1);
         for (int t = 0; t < TYPES.length; t++) {
             SimpleBitStorage storage = new SimpleBitStorage(bits, 256);
             for (int i = 0; i < 256; i++) {
                 storage.set(i, heights[t][i] - levelMinY);
             }
-            long[] data = storage.getRaw();
-            raw.put(TYPES[t], data);
-            if (TYPES[t].sendToClient()) {
-                client.put(TYPES[t].getSerializationKey(), new LongArrayTag(data.clone()));
-            }
+            raw.put(TYPES[t], storage.getRaw());
         }
 
         // light masks: light section index = section index + 1; below the world and all-dark sections are "empty"
@@ -594,23 +586,6 @@ public final class PreviewBuilder {
             masks(lit.block(), lightSections, blockMask, emptyBlock, blockArrays);
         }
 
-        // network form of the sections (LevelChunkSection#write, as ClientboundLevelChunkPacketData does)
-        ByteBuf buf = Unpooled.buffer(4096 * sectionsCount / 4);
-        byte[] sectionBytes;
-        try {
-            FriendlyByteBuf fb = new FriendlyByteBuf(buf);
-            // sections (and biomes) shared with the terrain: writing one from two threads at once throws
-            synchronized (terrain) {
-                for (LevelChunkSection s : sections) {
-                    s.write(fb);
-                }
-            }
-            sectionBytes = new byte[buf.readableBytes()];
-            buf.getBytes(buf.readerIndex(), sectionBytes);
-        } finally {
-            buf.release();
-        }
-
         int n = blockEntities.size();
         byte[] xz = new byte[n];
         short[] ys = new short[n];
@@ -623,7 +598,7 @@ public final class PreviewBuilder {
         }
         long now = System.nanoTime();
         PHASE[4].add(now - f0);
-        return new PreviewChunk(pos.x, pos.z, sections, raw, client, sectionBytes, skyMask, emptySky, skyArrays,
+        return new PreviewChunk(pos.x, pos.z, sections, raw, terrain.writing, skyMask, emptySky, skyArrays,
                 blockMask, emptyBlock, blockArrays, xz, ys, types,
                 terrain.computedMinY, terrain.computedTop, terrain.retries, terrain.ocean, now - start);
     }
@@ -633,7 +608,7 @@ public final class PreviewBuilder {
         for (int s = 0; s < light.length; s++) {
             if (light[s] != null) {
                 mask.set(s + 1);
-                arrays.add(light[s]);
+                arrays.add(PackedLight.pack(light[s]));
             } else if (s < sections) {
                 empty.set(s + 1);
             }
