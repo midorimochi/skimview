@@ -30,14 +30,15 @@ public final class Tuning {
      */
     public static int previewThreads() {
         int c = Config.PREVIEW_THREADS.get();
-        if (c > 0) {
-            return c;
+        return c > 0 ? c : previewThreads(cores(), integrated);
+    }
+
+    /** The automatic number for a CPU with n threads: half of them where there are more than 12, up to 16. */
+    static int previewThreads(int n, boolean integrated) {
+        if (n > 12) {
+            return Math.min(16, n / 2);
         }
-        if (!integrated) {
-            return 4;
-        }
-        int n = cores();
-        return n <= 4 ? 2 : n <= 6 ? 3 : n <= 12 ? 4 : 6;
+        return !integrated ? 4 : n <= 4 ? 2 : n <= 6 ? 3 : 4;
     }
 
     /**
@@ -57,20 +58,23 @@ public final class Tuning {
 
     /**
      * Packets one player gets per tick. A player crossing v chunks per second sees about v * (2 * view + 3) new chunks
-     * per second; half as many again leaves room to catch up. 16 is enough for a view of 12 at 100 m/s, not for 32.
+     * per second; half as many again leaves room to catch up. 16 is enough for a view of 12 at 100 m/s, not for 32: there
+     * 300 m/s need 95.
      */
     static int sendsPerTick(double chunksPerSecond, int viewDistance) {
         int c = Config.MAX_SENDS_PER_TICK.get();
-        if (c > 0) {
-            return c;
-        }
+        return c > 0 ? c : sendsPerTick(chunksPerSecond, viewDistance, previewThreads());
+    }
+
+    /** At most 64 with up to 4 preview threads, 16 more for each further one: no more is asked for than they can make. */
+    static int sendsPerTick(double chunksPerSecond, int viewDistance, int previewThreads) {
         int need = (int) Math.ceil(chunksPerSecond * (2 * viewDistance + 3) / 20.0 * 1.5);
-        return Math.max(16, Math.min(64, need));
+        return Math.max(16, Math.min(Math.min(256, Math.max(64, 16 * previewThreads)), need));
     }
 
     /** Requests of one player under way: about 4 ticks' worth, so the pipeline stays full between two scans. */
     static int inFlight(double chunksPerSecond, int viewDistance) {
         int c = Config.MAX_IN_FLIGHT.get();
-        return c > 0 ? c : Math.max(64, Math.min(256, 4 * sendsPerTick(chunksPerSecond, viewDistance)));
+        return c > 0 ? c : Math.max(64, Math.min(1024, 4 * sendsPerTick(chunksPerSecond, viewDistance)));
     }
 }

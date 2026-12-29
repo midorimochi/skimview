@@ -51,11 +51,12 @@ public final class Config {
         SCAN_INTERVAL_TICKS = b.comment("How often (ticks) the view of each player is scanned.")
                 .defineInRange("scanIntervalTicks", 2, 1, 20);
         MAX_SENDS_PER_TICK = b.comment("Max packets sent to one player per tick.",
-                        "0 = automatic: 16, and up to 64 as far as the speed and the view distance need it.")
-                .defineInRange("maxSendsPerTick", 0, 0, 64);
+                        "0 = automatic: 16, and more as far as the speed and the view distance need it: up to 64, and with more than 4",
+                        "previewThreads up to 16 for each of them.")
+                .defineInRange("maxSendsPerTick", 0, 0, 256);
         MAX_IN_FLIGHT = b.comment("Max requests per player that are being read/built (result not processed yet).",
-                        "0 = automatic: 64 to 256, four times what may be sent per tick.")
-                .defineInRange("maxInFlight", 0, 0, 256);
+                        "0 = automatic: four times what may be sent per tick, at least 64.")
+                .defineInRange("maxInFlight", 0, 0, 1024);
         MAX_READS_IN_FLIGHT = b.comment("Max disk reads that skimview has waiting in the region file queue of a dimension (all players together;",
                         "only the reads for chunk packets are held back). Vanilla's own chunk loads wait behind every read in that",
                         "queue. 32 helps on a slow server; on a fast one it only costs view. 0 = no limit.")
@@ -101,9 +102,9 @@ public final class Config {
                         "as everything inside it is loaded). 0 = restore it at once.")
                 .defineInRange("restoreStepTicks", 40, 0, 1200);
         PREVIEW_THREADS = b.comment("Threads that build preview terrain and stand-in contents. Read when a world starts.",
-                        "0 = automatic: 4 on a dedicated server; in singleplayer 2 with up to 4 CPU threads, 3 with up to 6,",
-                        "4 with up to 12, 6 with more.")
-                .defineInRange("previewThreads", 0, 0, 8);
+                        "0 = automatic: in singleplayer 2 with up to 4 CPU threads, 3 with up to 6, 4 with up to 12; on a dedicated",
+                        "server 4 with up to 12. With more than 12 CPU threads half of them, at most 16.")
+                .defineInRange("previewThreads", 0, 0, 16);
         WORKER_NICE = b.comment("Linux only: raise the nice value of skimview's worker threads (previewThreads and workerThreads) by this much,",
                         "so they yield the CPU to the server thread and the physics threads (Linux ignores Java thread priorities).",
                         "Set through JNA when each thread starts; if that fails, nothing changes. 0 = off. Other systems: ignored.",
