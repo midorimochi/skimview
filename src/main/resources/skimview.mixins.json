@@ -18,6 +18,7 @@
     "ConfiguredFeatureMixin",
     "StructureMixin",
     "BaseHeightMixin",
+    "StructureTemplateMixin",
     "StructureStartMixin",
     "TemplateStructurePieceMixin",
     "CappedProcessorMixin",
