@@ -77,7 +77,9 @@ public final class Previews {
     /**
      * Dimensions whose warm-up has not started. Server thread. In singleplayer the first seconds of a world are the busiest
      * of all (generation around the player, meshing), so it waits until a player has been in that dimension for a while,
-     * and the code stays compiled for the next worlds of the same game.
+     * and the code stays compiled for the next worlds of the same game. A dedicated server begins at its start, but with
+     * mods there may be dozens of dimensions that nobody visits (each would take seconds of every worker and keep what it
+     * made): all but the Overworld and the End wait for the first player there.
      */
     private static final java.util.ArrayList<ServerLevel> warmUpWaiting = new java.util.ArrayList<>();
     private static final Set<net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level>> WARMED_ONCE = ConcurrentHashMap.newKeySet();
@@ -86,9 +88,10 @@ public final class Previews {
     private static void warmUpWhenQuiet() {
         for (int i = warmUpWaiting.size() - 1; i >= 0; i--) {
             ServerLevel level = warmUpWaiting.get(i);
-            boolean now = !net.stratrixa.skimview.Tuning.integrated();
+            boolean dedicated = !net.stratrixa.skimview.Tuning.integrated();
+            boolean now = dedicated && (level.dimension() == net.minecraft.world.level.Level.OVERWORLD || level.dimension() == net.minecraft.world.level.Level.END);
             for (net.minecraft.server.level.ServerPlayer p : level.players()) {
-                now |= p.tickCount > WARM_UP_AFTER_TICKS;
+                now |= dedicated || p.tickCount > WARM_UP_AFTER_TICKS;
             }
             if (now) {
                 warmUpWaiting.remove(i);

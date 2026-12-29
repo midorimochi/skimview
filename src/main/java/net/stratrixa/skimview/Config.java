@@ -131,7 +131,8 @@ public final class Config {
                 .define("previewStructures", true);
         PREVIEW_WARMUP_CHUNKS = b.comment("Once per game, build this many preview chunks per dimension in the background (behind any real work) and",
                         "throw them away, so that Java has compiled the preview code before the first fast flight. A dedicated server",
-                        "does it at its start; in singleplayer it begins 15 s after you entered the dimension. 0 = off.")
+                        "does it at its start for the Overworld and the End and for any other dimension when the first player enters it;",
+                        "in singleplayer it begins 15 s after you entered the dimension. 0 = off.")
                 .defineInRange("previewWarmupChunks", 512, 0, 4096);
         DEBUG_NEAR_LOG = b.comment("Diagnostics: once a second, log for each fast or active player why the chunks next to it that the",
                         "client lacks are missing, and how long the chunks sent next to it took.")
