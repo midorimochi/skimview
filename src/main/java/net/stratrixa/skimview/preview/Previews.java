@@ -17,6 +17,7 @@ import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.stratrixa.skimview.Config;
+import net.stratrixa.skimview.Dimensions;
 import net.stratrixa.skimview.SkimView;
 import net.stratrixa.skimview.standin.BuildPool;
 import net.stratrixa.skimview.standin.FallbackSource;
@@ -112,9 +113,8 @@ public final class Previews {
                 StandIns.setFallbackSource(want ? SOURCE : null);
             }
             if (want) {
-                List<? extends String> dims = Config.DIMENSIONS.get();
                 for (ServerLevel level : event.getServer().getAllLevels()) {
-                    if (dims.contains(level.dimension().location().toString())) {
+                    if (Dimensions.handled(level)) {
                         store(level);
                     }
                 }

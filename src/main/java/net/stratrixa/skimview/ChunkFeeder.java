@@ -566,14 +566,13 @@ final class ChunkFeeder {
         if (!Config.ENABLED.get()) {
             return;
         }
-        List<? extends String> dims = Config.DIMENSIONS.get();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             try {
                 if (player instanceof FakePlayer || !player.isAlive() || player.isRemoved()) {
                     continue;
                 }
                 ServerLevel level = player.serverLevel();
-                if (!dims.contains(level.dimension().location().toString())) {
+                if (!Dimensions.handled(level)) {
                     continue;
                 }
                 if (!(player.getChunkTrackingView() instanceof ChunkTrackingView.Positioned view)) {
@@ -588,7 +587,7 @@ final class ChunkFeeder {
 
     /**
      * Every tick, every player in every dimension: smoothed speed, the fast / slow state, and the penalty on the
-     * source level of the player ticket tracker (only in configured dimensions while enabled and fastTravel are on).
+     * source level of the player ticket tracker (only in {@link Dimensions#handled} dimensions while enabled and fastTravel are on).
      */
     private void fastTravelTick(int tick, boolean behind) {
         FastTravel.registerLevels(server);
@@ -609,7 +608,6 @@ final class ChunkFeeder {
         int budget = Config.FAST_LOAD_BUDGET.get();
         int zoneRadius = Config.ZONE_RADIUS.get();
         int restoreStep = Config.RESTORE_STEP_TICKS.get();
-        List<? extends String> dims = Config.DIMENSIONS.get();
         List<ServerPlayer> online = server.getPlayerList().getPlayers();
         for (ServerPlayer player : online) {
             try {
@@ -658,7 +656,7 @@ final class ChunkFeeder {
                     st.notFastTicks++;
                 }
                 ServerLevel level = player.serverLevel();
-                boolean inDims = dims.contains(level.dimension().location().toString());
+                boolean inDims = Dimensions.handled(level);
                 if (!wasFeedFast && st.feedFast() && inDims) {
                     retryUngenerated(st, level);
                 }

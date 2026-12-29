@@ -8,7 +8,8 @@ import net.neoforged.neoforge.common.ModConfigSpec;
 public final class Config {
     public static final ModConfigSpec SPEC;
     public static final ModConfigSpec.BooleanValue ENABLED;
-    public static final ModConfigSpec.ConfigValue<List<? extends String>> DIMENSIONS;
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> EXCLUDED_DIMENSIONS;
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> EXTRA_DIMENSIONS;
     public static final ModConfigSpec.IntValue WAIT_TICKS;
     public static final ModConfigSpec.IntValue SCAN_INTERVAL_TICKS;
     public static final ModConfigSpec.IntValue MAX_SENDS_PER_TICK;
@@ -42,8 +43,13 @@ public final class Config {
     static {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
         ENABLED = b.comment("false = the mod does nothing.").define("enabled", true);
-        DIMENSIONS = b.comment("Dimensions in which the mod works. Add the ids of modded dimensions here.")
-                .defineListAllowEmpty("dimensions", List.of("minecraft:overworld", "minecraft:the_end"), () -> "minecraft:overworld",
+        EXCLUDED_DIMENSIONS = b.comment("The mod works in every dimension whose terrain comes from the noise generator of the game (those of most mods too).",
+                        "Dimensions (ids) in which it must do nothing.")
+                .defineListAllowEmpty("excludedDimensions", List.of(), () -> "minecraft:the_nether",
+                        o -> o instanceof String s && ResourceLocation.tryParse(s) != null);
+        EXTRA_DIMENSIONS = b.comment("Dimensions (ids) in which it works although their generator is another one. Preview terrain cannot be made there, but",
+                        "saved chunks are sent. excludedDimensions wins over this.")
+                .defineListAllowEmpty("extraDimensions", List.of(), () -> "minecraft:overworld",
                         o -> o instanceof String s && ResourceLocation.tryParse(s) != null);
         WAIT_TICKS = b.comment("At normal speed: a chunk in view that the game has not sent for this many ticks is sent from the saved world.",
                         "(Players flying fast get it at once.)")

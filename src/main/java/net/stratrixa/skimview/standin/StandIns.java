@@ -36,6 +36,7 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.neoforged.fml.ModList;
 import net.stratrixa.skimview.ChunkSystemCheck;
 import net.stratrixa.skimview.Config;
+import net.stratrixa.skimview.Dimensions;
 import net.stratrixa.skimview.Features;
 import net.stratrixa.skimview.SkimView;
 import net.stratrixa.skimview.Tuning;
@@ -1130,7 +1131,7 @@ public final class StandIns {
 
     private static boolean physicsReadsHandled(ServerLevel level) {
         return server != null && server.isSameThread() && Config.ENABLED.get() && Features.standIn()
-                && Config.DIMENSIONS.get().contains(level.dimension().location().toString());
+                && Dimensions.handled(level);
     }
 
     /**
