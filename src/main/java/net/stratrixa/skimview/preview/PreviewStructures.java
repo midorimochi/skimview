@@ -97,6 +97,9 @@ public final class PreviewStructures {
     /** Structures not placed at once because real generation held the lock. */
     static final AtomicLong PUT_OFF = new AtomicLong();
     static final AtomicLong PLACED = new AtomicLong();
+    /** Layouts made again because placing had used up the last one ({@link Placed}). */
+    static final AtomicLong LAID_AGAIN = new AtomicLong();
+    static final AtomicLong LAID_AGAIN_NANOS = new AtomicLong();
     static final AtomicLong PLACED_NANOS = new AtomicLong();
     /** Per structure id: tries, ns, longest ns. */
     private static final Map<String, AtomicLong[]> COST = new ConcurrentHashMap<>();
@@ -109,8 +112,31 @@ public final class PreviewStructures {
 
     private record Candidates(String id, StructurePlacement placement, List<StructureSet.StructureSelectionEntry> entries) {}
 
-    /** A start of ours. {@code shared}: its pieces do not change while they are placed, so several threads may place it. */
-    record Start(Info info, StructureStart start, boolean shared, boolean modded) {}
+    /**
+     * A start of ours. {@code shared}: its pieces do not change while they are placed, so several threads may place it.
+     *
+     * @param placed what was placed of it; null for vanilla's
+     */
+    record Start(Info info, StructureStart start, boolean shared, boolean modded, @Nullable Placed placed) {}
+
+    /**
+     * A mod's pieces may use themselves up: they forget each block they have placed, and a chunk that is made again would lack
+     * them. Such a structure is laid out anew for that, once for all of its chunks. Guarded by the lock that a modded structure
+     * is placed under.
+     */
+    private static final class Placed {
+        /** The start to place from. */
+        StructureStart now;
+        /** The chunks in which {@link #now} changed blocks. */
+        final LongOpenHashSet chunks = new LongOpenHashSet(4);
+
+        Placed(StructureStart start) {
+            now = start;
+        }
+    }
+
+    /** Structures of which a second placement gave nothing where the first gave something, by id. */
+    private static final Set<String> USED_UP = ConcurrentHashMap.newKeySet();
 
     /** The starts of one start chunk: done, being made by the thread that took it, or not taken yet. */
     static final class Slot extends CompletableFuture<List<Start>> {
@@ -513,7 +539,7 @@ public final class PreviewStructures {
                 if (gaveUp(height)) {
                     throw new FeatureLock.MakeWay();
                 }
-                return there ? new Made(new Start(i, StructureStart.INVALID_START, true, false), false) : Made.NONE;
+                return there ? new Made(new Start(i, StructureStart.INVALID_START, true, false, null), false) : Made.NONE;
             }
             // the arguments of ChunkGenerator.tryGenerateStructure for a chunk without a start
             s = i.structure.generate(access, gen, gen.getBiomeSource(), random, templates(), state.getLevelSeed(), pos, 0, height,
@@ -559,7 +585,7 @@ public final class PreviewStructures {
             leftOut.put(i.id, "its pieces cannot be kept apart from real generation (missing hook)");
             return Made.UNKNOWN;
         }
-        return new Made(new Start(i, s, shared, modded), false);
+        return new Made(new Start(i, s, shared, modded, modded && !shared ? new Placed(s) : null), false);
     }
 
     // ---------------------------------------------------------------- placing
@@ -622,15 +648,21 @@ public final class PreviewStructures {
         FeatureLock.enter();
         region.structures(true);
         try {
-            if (s.shared) {
-                placeInChunk(s, region, manager, random, pos, lowest);
+            if (s.placed != null) {
+                placeOwn(s, region, manager, random, pos, lowest, wait);
+            } else if (s.shared) {
+                placeInChunk(s, s.start, region, manager, random, pos, lowest);
             } else {
                 // template and code-built pieces move themselves to the ground when they are placed
                 synchronized (s.start) {
-                    placeInChunk(s, region, manager, random, pos, lowest);
+                    placeInChunk(s, s.start, region, manager, random, pos, lowest);
                 }
             }
             region.settleShapes();
+        } catch (FeatureLock.MakeWay e) {
+            region.rollback(mark);
+            PUT_OFF.incrementAndGet();
+            finder.later(pos.toLong());
         } catch (Exception | LinkageError | StackOverflowError | AssertionError t) {
             region.rollback(mark);
             disable(s.info.id, "placed", t);
@@ -646,8 +678,45 @@ public final class PreviewStructures {
         }
     }
 
-    private void placeInChunk(Start s, FeatureRegion region, StructureManager manager, WorldgenRandom random, ChunkPos pos, int lowest) {
-        List<StructurePiece> pieces = s.start.getPieces();
+    /** A mod's structure, whose pieces may change while they are placed. Under its lock. */
+    private void placeOwn(Start s, FeatureRegion region, StructureManager manager, WorldgenRandom random, ChunkPos pos, int lowest, boolean wait) {
+        Placed p = s.placed;
+        long key = pos.toLong();
+        if (USED_UP.contains(s.info.id) && p.chunks.contains(key)) {
+            layAgain(s, wait);
+        }
+        int mark = region.mark();
+        placeInChunk(s, p.now, region, manager, random, pos, lowest);
+        if (region.mark() == mark && p.chunks.contains(key)) {
+            USED_UP.add(s.info.id);
+            layAgain(s, wait);
+            placeInChunk(s, p.now, region, manager, random, pos, lowest);
+        }
+        if (region.mark() != mark) {
+            p.chunks.add(key);
+        }
+    }
+
+    /** The same start as if it had never been placed: its layout comes from the seed alone. */
+    private void layAgain(Start s, boolean wait) {
+        LevelHeightAccessor h = wait ? height : new FeatureLock.LayoutHeight(height, finder::ending);
+        long t0 = System.nanoTime();
+        StructureStart made = s.info.structure.generate(access, gen, gen.getBiomeSource(), random, templates(), state.getLevelSeed(), s.start.getChunkPos(), 0, h,
+                s.info.structure.biomes()::contains);
+        if (gaveUp(h)) {
+            throw new FeatureLock.MakeWay();
+        }
+        LAID_AGAIN.incrementAndGet();
+        LAID_AGAIN_NANOS.addAndGet(System.nanoTime() - t0);
+        s.placed.chunks.clear();
+        if (made.isValid()) {
+            made.getBoundingBox();
+            s.placed.now = made;
+        }
+    }
+
+    private void placeInChunk(Start s, StructureStart start, FeatureRegion region, StructureManager manager, WorldgenRandom random, ChunkPos pos, int lowest) {
+        List<StructurePiece> pieces = start.getPieces();
         BoundingBox first = pieces.getFirst().getBoundingBox();
         BlockPos center = first.getCenter();
         BlockPos pivot = new BlockPos(center.getX(), first.minY(), center.getZ());
@@ -697,6 +766,7 @@ public final class PreviewStructures {
     /** Another world may have other structures under the same names. */
     static void forgetDisabled() {
         DISABLED.clear();
+        USED_UP.clear();
     }
 
     static void resetStats() {
@@ -706,6 +776,8 @@ public final class PreviewStructures {
         MADE_WAY.set(0);
         PUT_OFF.set(0);
         PLACED.set(0);
+        LAID_AGAIN.set(0);
+        LAID_AGAIN_NANOS.set(0);
         PLACED_NANOS.set(0);
         COST.clear();
         synchronized (SLOWEST_LOCK) {
@@ -724,9 +796,10 @@ public final class PreviewStructures {
     static String statusLine() {
         long tried = TRIED.get();
         long placed = PLACED.get();
-        return String.format("preview structures on: %d found in %d tries (avg %.1f ms, longest %.1f ms %s), placed into chunks %d times (avg %.2f ms),"
+        return String.format("preview structures on: %d found in %d tries (avg %.1f ms, longest %.1f ms %s), placed into chunks %d times (avg %.2f ms), laid out again %d times (avg %.1f ms),"
                         + " made way for real generation %d times (put off %d), failed and left out %d%s", MADE.get(), tried, tried == 0 ? 0.0 : MADE_NANOS.get() / 1e6 / tried, slowestNanos / 1e6, slowest,
-                placed, placed == 0 ? 0.0 : PLACED_NANOS.get() / 1e6 / placed, MADE_WAY.get(), PUT_OFF.get(), DISABLED.size(), DISABLED.isEmpty() ? "" : " " + new TreeMap<>(DISABLED).keySet());
+                placed, placed == 0 ? 0.0 : PLACED_NANOS.get() / 1e6 / placed, LAID_AGAIN.get(),
+                LAID_AGAIN_NANOS.get() / 1e6 / Math.max(1, LAID_AGAIN.get()), MADE_WAY.get(), PUT_OFF.get(), DISABLED.size(), DISABLED.isEmpty() ? "" : " " + new TreeMap<>(DISABLED).keySet());
     }
 
     /** For the log and the structures command: what is shown and what is not, with the reason. */
