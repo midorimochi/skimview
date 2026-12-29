@@ -183,11 +183,7 @@ public final class FeatureRegion implements WorldGenLevel {
         if (owned[i] == null) {
             owned[i] = new boolean[sections[i].length];
             sections[i] = sections[i].clone();
-            int[][] h = new int[Terrain.KINDS][];
-            for (int k = 0; k < Terrain.KINDS; k++) {
-                h[k] = terrain[i].heights[k].clone();
-            }
-            heights[i] = h;
+            heights[i] = heights[i].clone(); // each of them is copied when it changes
         }
         if (!owned[i][si]) {
             owned[i][si] = true;
@@ -205,17 +201,26 @@ public final class FeatureRegion implements WorldGenLevel {
             }
             if (Terrain.counts(k, state)) {
                 if (y >= first) {
-                    h[col] = y + 1;
+                    ownHeights(i, k)[col] = y + 1;
                 }
             } else if (first - 1 == y) {
                 int yy = y - 1;
                 while (yy >= minY && !Terrain.counts(k, sections[i][(yy - minY) >> 4].getBlockState(x, yy & 15, z))) {
                     yy--;
                 }
-                h[col] = yy + 1;
+                ownHeights(i, k)[col] = yy + 1;
             }
         }
         return old;
+    }
+
+    private int[] ownHeights(int i, int k) {
+        int[] h = heights[i][k];
+        if (h == terrain[i].heights[k]) {
+            h = h.clone();
+            heights[i][k] = h;
+        }
+        return h;
     }
 
     @Override
