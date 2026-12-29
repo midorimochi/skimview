@@ -354,7 +354,7 @@ public final class PreviewStructures {
     /** The chunks in which the start places blocks or changes the ground. */
     private static long[] chunks(Start s) {
         LongOpenHashSet set = new LongOpenHashSet();
-        int around = GroundShape.applies(s.info.structure) ? GroundShape.REACH : 0;
+        int around = GroundShape.applies(s) ? GroundShape.REACH : 0;
         for (StructurePiece p : s.start.getPieces()) {
             BoundingBox b = p.getBoundingBox();
             for (int x = b.minX() - around >> 4; x <= b.maxX() + around >> 4; x++) {

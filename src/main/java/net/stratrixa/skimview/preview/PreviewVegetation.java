@@ -374,7 +374,7 @@ final class PreviewVegetation {
         }
         Entry[][] plan = features ? plan(around) : NO_FEATURES;
         FeatureRegion region = new FeatureRegion(b, pos, around);
-        if (!starts.isEmpty() && GroundShape.apply(pos, starts, region)) {
+        if (!starts.isEmpty() && GroundShape.apply(pos, starts, b.structures.manager(pos, starts), region)) {
             region.groundDone();
         }
         BlockPos origin = new BlockPos(pos.getMinBlockX(), b.levelMinY, pos.getMinBlockZ());
