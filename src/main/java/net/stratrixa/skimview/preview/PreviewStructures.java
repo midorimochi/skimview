@@ -133,9 +133,7 @@ public final class PreviewStructures {
     private final NoiseBasedChunkGenerator gen;
     private final ChunkGeneratorStructureState state;
     private final RandomState random;
-    /** The resources {@link #templates} were read from: /reload brings new ones. */
-    private ResourceManager resources;
-    private StructureTemplateManager templates;
+    private PreviewTemplates templates;
     private final RegistryAccess access;
     private final LevelHeightAccessor height;
     private final Map<Structure, Info> infos;
@@ -491,8 +489,7 @@ public final class PreviewStructures {
 
     private synchronized StructureTemplateManager templates() {
         ResourceManager now = level.getServer().getResourceManager();
-        if (templates == null || resources != now) {
-            resources = now;
+        if (templates == null || !templates.isFrom(now)) {
             templates = PreviewTemplates.create(level.getServer(), now);
         }
         return templates;
