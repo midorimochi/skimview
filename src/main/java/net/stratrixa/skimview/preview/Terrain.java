@@ -22,6 +22,8 @@ final class Terrain {
     final int computedTop;
     final int retries;
     final boolean ocean;
+    /** Another mod changed it beyond noise and surface, also after the structures known here ({@link TwilightForest}). */
+    final boolean altered;
     /** First free Y above the highest counted block, by kind and column (x + z * 16). Null if no feature will ask. */
     final int[][] heights;
     /** Biomes of the computed sections. Null like heights. */
@@ -30,12 +32,13 @@ final class Terrain {
     final Object writing = new Object();
 
     Terrain(LevelChunkSection[] sections, int computedMinY, int computedTop, int retries,
-            boolean ocean, int[][] heights, Set<Holder<Biome>> biomes) {
+            boolean ocean, boolean altered, int[][] heights, Set<Holder<Biome>> biomes) {
         this.sections = sections;
         this.computedMinY = computedMinY;
         this.computedTop = computedTop;
         this.retries = retries;
         this.ocean = ocean;
+        this.altered = altered;
         this.heights = heights;
         this.biomes = biomes;
     }

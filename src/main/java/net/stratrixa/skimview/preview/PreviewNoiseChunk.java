@@ -28,8 +28,9 @@ final class PreviewNoiseChunk extends NoiseChunk {
     private DensityFunction finalDensity;
 
     PreviewNoiseChunk(int cellCountXZ, RandomState random, int minBlockX, int minBlockZ, NoiseSettings slice,
-                      NoiseGeneratorSettings settings, Aquifer.FluidPicker fluids, NoiseSettings full, Long2IntOpenHashMap surface) {
-        super(cellCountXZ, random, minBlockX, minBlockZ, slice, DensityFunctions.BeardifierMarker.INSTANCE, settings, fluids, Blender.empty());
+                      NoiseGeneratorSettings settings, Aquifer.FluidPicker fluids, NoiseSettings full, Long2IntOpenHashMap surface,
+                      DensityFunctions.BeardifierOrMarker structures) {
+        super(cellCountXZ, random, minBlockX, minBlockZ, slice, structures, settings, fluids, Blender.empty());
         this.fullMinY = full.minY();
         this.fullTop = full.minY() + full.height();
         this.step = full.getCellHeight();

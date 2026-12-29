@@ -37,6 +37,8 @@ import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Aquifer;
+import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
@@ -46,6 +48,7 @@ import net.minecraft.world.level.levelgen.WorldGenerationContext;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.ticks.ProtoChunkTicks;
 import net.stratrixa.skimview.SkimView;
 
 /**
@@ -112,6 +115,8 @@ public final class PreviewBuilder {
     private final BlockState fillFluid;
     @Nullable
     final PreviewStructures structures;
+    @Nullable
+    final TwilightForest twilightForest;
 
     private PreviewBuilder(ServerLevel level, NoiseBasedChunkGenerator gen, @Nullable PreviewStructures structures) {
         this.level = level;
@@ -144,6 +149,7 @@ public final class PreviewBuilder {
         this.fillDeepslate = ordinarySea && fillStone.is(Blocks.STONE) ? Blocks.DEEPSLATE.defaultBlockState() : fillStone;
         this.fillFluid = settings.defaultFluid();
         this.structures = structures;
+        this.twilightForest = TwilightForest.create(level, biomeSource.possibleBiomes());
     }
 
     /** Server thread. null if the dimension's generator is not noise based. */
@@ -194,7 +200,12 @@ public final class PreviewBuilder {
         int minY;
         int top;
         boolean ocean = false;
-        boolean useSlices = mode == Mode.PREVIEW && slices();
+        // what structures change in the ground, if another mod is there that has such (empty: nothing)
+        List<PreviewStructures.Start> starts = twilightForest == null || structures == null ? List.of() : structures.touching(pos);
+        List<DensityFunction> shapes = starts.isEmpty() || !twilightForest.shapes(starts) ? List.of()
+                : twilightForest.shapes(structures.manager(pos, starts), pos);
+        // hollows under a hill are not looked for by the search for the slice
+        boolean useSlices = mode == Mode.PREVIEW && slices() && shapes.isEmpty();
         if (!useSlices) {
             minY = noiseMin;
             top = noiseTop;
@@ -210,10 +221,11 @@ public final class PreviewBuilder {
         }
 
         ProtoChunk proto;
+        BiomeManager[] biomesAt = new BiomeManager[1];
         int retries = 0;
         while (true) {
             int c = Cost.start(Cost.Part.FILL);
-            proto = fill(pos, useSlices ? minY : levelMinY, useSlices ? top : levelMinY + levelHeight, surfaceCache);
+            proto = fill(pos, useSlices ? minY : levelMinY, useSlices ? top : levelMinY + levelHeight, surfaceCache, shapes, biomesAt);
             Cost.end(c);
             if (!useSlices || (ordinarySea && retries >= MAX_RETRIES)) {
                 break;
@@ -232,6 +244,21 @@ public final class PreviewBuilder {
             }
             if (down) {
                 minY = Math.max(noiseMin, minY - 32);
+            }
+        }
+
+        boolean altered = !shapes.isEmpty();
+        List<TwilightForest.Blanket> blankets = twilightForest == null || onlyAir ? List.of() : twilightForest.blankets(proto);
+        if (!blankets.isEmpty()) {
+            ProtoChunk made = blanket(proto, blankets, biomesAt[0], starts);
+            if (made == null) { // failed half way, and is off now
+                made = fill(pos, proto.getMinBuildHeight(), proto.getMaxBuildHeight(), surfaceCache, shapes, biomesAt);
+            } else {
+                altered = true;
+            }
+            proto = made;
+            if (useSlices) {
+                top = proto.getMaxBuildHeight();
             }
         }
 
@@ -273,7 +300,7 @@ public final class PreviewBuilder {
                 sections[i].getBiomes().getAll(set::add);
             }
         }
-        return new Terrain(sections, computedMin, computedTop, retries, ocean,
+        return new Terrain(sections, computedMin, computedTop, retries, ocean, altered,
                 forFeatures ? Terrain.heights(sections, levelMinY) : null, set == null ? null : java.util.Set.copyOf(set));
     }
 
@@ -409,7 +436,7 @@ public final class PreviewBuilder {
 
     private PreviewNoiseChunk probe(int bx, int bz, Long2IntOpenHashMap surfaceCache) {
         int probeMin = Mth.clamp(Math.floorDiv(seaLevel, 16) * 16, noise.minY(), noise.minY() + noise.height() - 16);
-        return noiseChunk(bx, bz, LevelHeightAccessor.create(probeMin, 16), surfaceCache);
+        return noiseChunk(bx, bz, LevelHeightAccessor.create(probeMin, 16), surfaceCache, DensityFunctions.BeardifierMarker.INSTANCE);
     }
 
     /**
@@ -483,16 +510,68 @@ public final class PreviewBuilder {
         return new int[] {minY, top, ocean ? 1 : 0};
     }
 
-    private PreviewNoiseChunk noiseChunk(int bx, int bz, LevelHeightAccessor slice, Long2IntOpenHashMap surfaceCache) {
-        NoiseSettings ns = settings.noiseSettings().clampToHeightAccessor(slice);
-        return new PreviewNoiseChunk(16 / ns.getCellWidth(), random, bx, bz, ns, settings, fluids, noise, surfaceCache);
+    /** What structures add to the density of the ground. */
+    private record Shapes(List<DensityFunction> list) implements DensityFunctions.BeardifierOrMarker {
+        @Override
+        public double compute(DensityFunction.FunctionContext at) {
+            double d = 0.0;
+            for (DensityFunction f : list) {
+                d += f.compute(at);
+            }
+            return d;
+        }
+
+        @Override
+        public double minValue() {
+            return Double.NEGATIVE_INFINITY;
+        }
+
+        @Override
+        public double maxValue() {
+            return Double.POSITIVE_INFINITY;
+        }
     }
 
-    /** Biomes, noise and surface of the blocks minY (inclusive) to top (exclusive), as a ProtoChunk of that height. */
-    private ProtoChunk fill(ChunkPos pos, int minY, int top, Long2IntOpenHashMap surfaceCache) {
+    private PreviewNoiseChunk noiseChunk(int bx, int bz, LevelHeightAccessor slice, Long2IntOpenHashMap surfaceCache,
+                                         DensityFunctions.BeardifierOrMarker shapes) {
+        NoiseSettings ns = settings.noiseSettings().clampToHeightAccessor(slice);
+        return new PreviewNoiseChunk(16 / ns.getCellWidth(), random, bx, bz, ns, settings, fluids, noise, surfaceCache, shapes);
+    }
+
+    /**
+     * The chunk with what Twilight Forest lays over its surface, up to the top of the world: a canopy hangs over the ground,
+     * maybe above the slice. Null if that failed.
+     */
+    @Nullable
+    private ProtoChunk blanket(ProtoChunk slice, List<TwilightForest.Blanket> blankets, BiomeManager biomesAt, List<PreviewStructures.Start> starts) {
+        ProtoChunk proto = slice;
+        int levelTop = levelMinY + levelHeight;
+        if (slice.getMaxBuildHeight() < levelTop) {
+            LevelHeightAccessor height = LevelHeightAccessor.create(slice.getMinBuildHeight(), levelTop - slice.getMinBuildHeight());
+            LevelChunkSection[] sections = java.util.Arrays.copyOf(slice.getSections(), height.getSectionsCount());
+            for (int i = slice.getSectionsCount(); i < sections.length; i++) {
+                sections[i] = filler(Blocks.AIR.defaultBlockState(), sections[i - 1]);
+            }
+            proto = new ProtoChunk(slice.getPos(), UpgradeData.EMPTY, sections, new ProtoChunkTicks<>(), new ProtoChunkTicks<>(), height, biomes, null);
+            proto.setPersistedStatus(ChunkStatus.BIOMES);
+            Heightmap.primeHeightmaps(proto, ChunkStatus.BIOMES.heightmapsAfter());
+        }
+        for (PreviewStructures.Start s : starts) {
+            proto.addReferenceForStructure(s.info().structure(), s.start().getChunkPos().toLong());
+        }
+        return twilightForest.apply(blankets, proto, biomesAt) ? proto : null;
+    }
+
+    /**
+     * Biomes, noise and surface of the blocks minY (inclusive) to top (exclusive), as a ProtoChunk of that height.
+     *
+     * @param biomesAt gets the biomes in and around the chunk, as the surface sees them
+     */
+    private ProtoChunk fill(ChunkPos pos, int minY, int top, Long2IntOpenHashMap surfaceCache, List<DensityFunction> shapes, BiomeManager[] biomesAt) {
         LevelHeightAccessor height = LevelHeightAccessor.create(minY, top - minY);
         ProtoChunk proto = new ProtoChunk(pos, UpgradeData.EMPTY, height, biomes, null);
-        PreviewNoiseChunk nc = noiseChunk(pos.getMinBlockX(), pos.getMinBlockZ(), height, surfaceCache);
+        PreviewNoiseChunk nc = noiseChunk(pos.getMinBlockX(), pos.getMinBlockZ(), height, surfaceCache,
+                shapes.isEmpty() ? DensityFunctions.BeardifierMarker.INSTANCE : new Shapes(shapes));
         proto.getOrCreateNoiseChunk(c -> nc);
         long p0 = System.nanoTime();
         gen.doCreateBiomes(Blender.empty(), random, noStructures, proto);
@@ -552,6 +631,7 @@ public final class PreviewBuilder {
             return h;
         }, biomeZoomSeed);
         gen.buildSurface(proto, genContext, random, noStructures, bm, biomes, Blender.empty());
+        biomesAt[0] = bm;
         PHASE[3].add(System.nanoTime() - p2);
         return proto;
     }

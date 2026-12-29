@@ -391,7 +391,7 @@ public final class PreviewStructures {
         }
         LongFunction<Terrain> known = f.structures().ground;
         Terrain t = known == null ? null : known.apply(ChunkPos.asLong(x >> 4, z >> 4));
-        if (t == null || t.heights == null) {
+        if (t == null || t.heights == null || t.altered) {
             return Integer.MIN_VALUE;
         }
         int y = t.heights[Terrain.kind(type)][(x & 15) + (z & 15) * 16];

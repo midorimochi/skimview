@@ -234,6 +234,12 @@ final class PreviewVegetation {
     /** Another structure turned up in the chunk: whoever needs its overlay from now on makes a new one. */
     void forgetOverlay(long key) {
         overlays.forget(key);
+        if (b.twilightForest != null) {
+            Terrain t = terrains.finished(key);
+            if (t == null || t.altered || b.twilightForest.shapes(b.structures.touching(new ChunkPos(key)))) {
+                terrains.forget(key);
+            }
+        }
     }
 
     // ---------------------------------------------------------------- build

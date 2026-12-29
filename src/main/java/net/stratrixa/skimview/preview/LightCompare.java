@@ -145,7 +145,7 @@ final class LightCompare {
             }
             Terrain[] around = new Terrain[9];
             for (int i = 0; i < 9; i++) {
-                around[i] = new Terrain(real.get(ChunkPos.asLong(p.x + i % 3 - 1, p.z + i / 3 - 1)).getSections(), 0, 0, 0, false, null, null);
+                around[i] = new Terrain(real.get(ChunkPos.asLong(p.x + i % 3 - 1, p.z + i / 3 - 1)).getSections(), 0, 0, 0, false, false, null, null);
             }
             int top = rc.getHighestFilledSectionIndex();
             PreviewLight.Result lit = PreviewLight.compute(b, rc.getSections(), top, null, new PreviewLight.Around(around, nothing));
