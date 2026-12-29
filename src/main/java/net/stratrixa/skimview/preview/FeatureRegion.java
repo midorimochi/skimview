@@ -312,8 +312,7 @@ public final class FeatureRegion implements WorldGenLevel {
         if (written.isEmpty()) {
             return Overlay.EMPTY;
         }
-        IntArrayList[] pos = new IntArrayList[9];
-        List<List<BlockState>> states = new ArrayList<>(Collections.nCopies(9, null));
+        Overlay.Collector[] parts = new Overlay.Collector[9];
         IntOpenHashSet seen = new IntOpenHashSet(written.size());
         for (int n = 0; n < written.size(); n++) {
             int w = written.getInt(n);
@@ -327,22 +326,16 @@ public final class FeatureRegion implements WorldGenLevel {
             if (now == terrain[i].sections[si].getBlockState(Overlay.x(w), ly, Overlay.z(w))) {
                 continue;
             }
-            if (pos[i] == null) {
-                pos[i] = new IntArrayList();
-                states.set(i, new ArrayList<>());
+            if (parts[i] == null) {
+                parts[i] = new Overlay.Collector();
             }
-            pos[i].add(w & 0xFFFFFF);
-            states.get(i).add(now);
+            parts[i].add(w & 0xFFFFFF, now);
         }
-        int[][] p = new int[9][];
-        BlockState[][] s = new BlockState[9][];
+        Overlay.Part[] done = new Overlay.Part[9];
         for (int i = 0; i < 9; i++) {
-            if (pos[i] != null) {
-                p[i] = pos[i].toIntArray();
-                s[i] = states.get(i).toArray(new BlockState[0]);
-            }
+            done[i] = parts[i] == null ? null : parts[i].done();
         }
-        return Overlay.of(p, s);
+        return new Overlay(done);
     }
 
     // ---------------------------------------------------------------- heights, biomes

@@ -302,28 +302,29 @@ final class PreviewVegetation {
         for (int n = 0; n < 9; n++) {
             int i = n == 0 ? 4 : n <= 4 ? n - 1 : n;
             // the chunk's place as seen from neighbour i
-            int[] at = around.get(i).pos()[8 - i];
-            if (at == null) {
+            Overlay.Part part = around.get(i).parts()[8 - i];
+            if (part == null) {
                 continue;
             }
-            BlockState[] states = around.get(i).states()[8 - i];
-            for (int k = 0; k < at.length; k++) {
-                int x = Overlay.x(at[k]);
-                int y = Overlay.y(at[k]);
-                int z = Overlay.z(at[k]);
+            for (int k = 0; k < part.size(); k++) {
+                int at = part.pos(k);
+                BlockState state = part.state(k);
+                int x = Overlay.x(at);
+                int y = Overlay.y(at);
+                int z = Overlay.z(at);
                 int si = y >> 4;
                 BlockState now = sections[si].getBlockState(x, y & 15, z);
                 BlockState bare = t.sections[si].getBlockState(x, y & 15, z);
-                if (now != bare && Overlay.rank(states[k]) <= Overlay.rank(now)) {
+                if (now != bare && Overlay.rank(state) <= Overlay.rank(now)) {
                     continue;
                 }
                 if (!owned[si]) {
                     owned[si] = true;
                     sections[si] = PreviewBuilder.copySection(sections[si]);
                 }
-                sections[si].setBlockState(x, y & 15, z, states[k], false);
-                if (states[k].hasBlockEntity()) {
-                    BlockEntityType<?> type = PreviewStructures.blockEntityType(states[k]);
+                sections[si].setBlockState(x, y & 15, z, state, false);
+                if (state.hasBlockEntity()) {
+                    BlockEntityType<?> type = PreviewStructures.blockEntityType(state);
                     if (type != null) {
                         blockEntities.add(new PreviewBuilder.BlockEntityAt(pos.getMinBlockX() + x, b.levelMinY + y, pos.getMinBlockZ() + z, type));
                     }

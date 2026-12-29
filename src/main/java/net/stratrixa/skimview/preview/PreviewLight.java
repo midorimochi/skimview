@@ -119,7 +119,8 @@ final class PreviewLight {
                     for (int j = 0; j < 9; j++) {
                         int target = target(j, i);
                         if (target >= 0) {
-                            high = Math.max(high, around.overlays.get(j).top()[target] >> 4);
+                            Overlay.Part part = around.overlays.get(j).parts()[target];
+                            high = part == null ? high : Math.max(high, part.top >> 4);
                         }
                     }
                 }
@@ -141,11 +142,11 @@ final class PreviewLight {
                 }
                 for (int j = 0; around != null && i != 4 && j < 9; j++) {
                     int target = target(j, i);
-                    int[] at = target < 0 ? null : around.overlays.get(j).pos()[target];
-                    for (int k = 0; at != null && k < at.length; k++) {
-                        if ((around.overlays.get(j).light()[target][k] & 0xF0) != 0) {
-                            low = Math.min(low, Overlay.y(at[k]) >> 4);
-                            high = Math.max(high, Overlay.y(at[k]) >> 4);
+                    Overlay.Part part = target < 0 ? null : around.overlays.get(j).parts()[target];
+                    for (int k = 0; part != null && k < part.size(); k++) {
+                        if ((part.light(k) & 0xF0) != 0) {
+                            low = Math.min(low, Overlay.y(part.pos(k)) >> 4);
+                            high = Math.max(high, Overlay.y(part.pos(k)) >> 4);
                         }
                     }
                 }
@@ -275,16 +276,17 @@ final class PreviewLight {
         for (int n = 0; n < 9; n++) {
             int j = n == 8 ? i : n < i ? n : n + 1;
             int target = target(j, i);
-            int[] pos = target < 0 ? null : around.overlays.get(j).pos()[target];
-            if (pos == null) {
+            Overlay.Part part = target < 0 ? null : around.overlays.get(j).parts()[target];
+            if (part == null) {
                 continue;
             }
-            char[] c = around.overlays.get(j).light()[target];
-            for (int k = 0; k < pos.length; k++) {
-                int layer = (high << 4) + 15 - Overlay.y(pos[k]);
+            for (int k = 0; k < part.size(); k++) {
+                int pos = part.pos(k);
+                int layer = (high << 4) + 15 - Overlay.y(pos);
                 if (layer >= 0 && layer * LAYER < to) {
-                    codes[layer * LAYER + corner + Overlay.z(pos[k]) * SIDE + Overlay.x(pos[k])] = c[k];
-                    gives |= (c[k] & 0xF0) != 0;
+                    char c = part.light(k);
+                    codes[layer * LAYER + corner + Overlay.z(pos) * SIDE + Overlay.x(pos)] = c;
+                    gives |= (c & 0xF0) != 0;
                 }
             }
         }
@@ -302,11 +304,12 @@ final class PreviewLight {
         }
         for (int j = 0; i != 4 && heights != null && j < 9; j++) {
             int target = target(j, i);
-            int[] pos = target < 0 ? null : around.overlays.get(j).pos()[target];
-            for (int k = 0; pos != null && k < pos.length; k++) {
-                if (around.overlays.get(j).light()[target][k] != 0) {
-                    int col = corner + Overlay.z(pos[k]) * SIDE + Overlay.x(pos[k]);
-                    start[col] = Math.min(start[col], (highest - Overlay.y(pos[k])) * LAYER);
+            Overlay.Part part = target < 0 ? null : around.overlays.get(j).parts()[target];
+            for (int k = 0; part != null && k < part.size(); k++) {
+                if (part.light(k) != 0) {
+                    int pos = part.pos(k);
+                    int col = corner + Overlay.z(pos) * SIDE + Overlay.x(pos);
+                    start[col] = Math.min(start[col], (highest - Overlay.y(pos)) * LAYER);
                 }
             }
         }
