@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
@@ -453,16 +454,13 @@ final class PreviewVegetation {
 
     /**
      * PlacedFeature.placeWithBiomeCheck, leaving out positions in the filler below {@code lowest} (the lowest computed
-     * Y). A position that is still at the origin's height was not given a height: such a feature finds its own.
+     * Y). A position that is still at the origin's height was not given a height: such a feature finds its own. The order of
+     * the random numbers is that of the game's stream: each position goes through all modifiers before the next one is made.
      */
     private void place(PlacedFeature feature, FeatureRegion region, WorldgenRandom random, BlockPos origin, int lowest) {
         PlacementContext context = new PlacementContext(region, generator, Optional.of(feature));
-        Stream<BlockPos> stream = Stream.of(origin);
-        for (PlacementModifier m : feature.placement()) {
-            stream = stream.flatMap(p -> m.getPositions(context, random, p));
-        }
         ConfiguredFeature<?, ?> configured = feature.feature().value();
-        stream.forEach(p -> {
+        Consumer<BlockPos> next = p -> {
             if (p.getY() > lowest || p.getY() == origin.getY()) {
                 configured.place(region, generator, random, p);
             } else if (p.getY() == lowest) {
@@ -471,7 +469,19 @@ final class PreviewVegetation {
                 configured.place(region, generator, random, p);
                 region.rollback(mark);
             }
-        });
+        };
+        List<PlacementModifier> modifiers = feature.placement();
+        for (int i = modifiers.size() - 1; i >= 0; i--) {
+            PlacementModifier m = modifiers.get(i);
+            Consumer<BlockPos> after = next;
+            next = p -> {
+                Stream<BlockPos> positions = m.getPositions(context, random, p);
+                if (positions != null) { // as flatMap
+                    positions.forEach(after);
+                }
+            };
+        }
+        next.accept(origin);
     }
 
     private static void disable(String id, Throwable t) {
