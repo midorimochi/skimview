@@ -22,8 +22,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.FeatureSorter;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -38,6 +42,8 @@ import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.placement.PlacementContext;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
+import net.minecraft.world.level.levelgen.placement.PlacementModifierType;
+import net.minecraft.world.level.levelgen.structure.Structure;
 import net.stratrixa.skimview.Config;
 import net.stratrixa.skimview.SkimView;
 import net.stratrixa.skimview.standin.BuildPool;
@@ -65,6 +71,14 @@ final class PreviewVegetation {
             GenerationStep.Decoration.SURFACE_STRUCTURES.ordinal(), GenerationStep.Decoration.VEGETAL_DECORATION.ordinal()};
     private static final Entry[][] NO_FEATURES = new Entry[STEPS.length][0];
 
+    /**
+     * The Aether keeps its trees out of its dungeons with a placement filter that looks them up in the real level, and that
+     * refuses every place if it is not given one. Known by its id, it is answered from our own structures; if there is no
+     * such filter, nothing is different.
+     */
+    private static final ResourceLocation DUNGEON_FILTER = ResourceLocation.fromNamespaceAndPath("aether", "dungeon_blacklist_filter");
+    private static final TagKey<Structure> DUNGEONS = TagKey.create(Registries.STRUCTURE, ResourceLocation.fromNamespaceAndPath("aether", "dungeons"));
+
     /** Features that failed in a preview, by id: not tried again in this game session (any dimension). */
     private static final Map<String, String> DISABLED = new ConcurrentHashMap<>();
 
@@ -85,6 +99,10 @@ final class PreviewVegetation {
     private final Function<Holder<Biome>, net.minecraft.world.level.biome.BiomeGenerationSettings> settings;
     private final Registry<PlacedFeature> placedFeatures;
     private final Set<Holder<Biome>> possibleBiomes;
+    /** The type of {@link #DUNGEON_FILTER}. */
+    @Nullable
+    private final PlacementModifierType<?> dungeonFilter = BuiltInRegistries.PLACEMENT_MODIFIER_TYPE.get(DUNGEON_FILTER);
+    private final List<Structure> dungeons;
     private final Map<Set<Holder<Biome>>, Entry[][]> plans = new ConcurrentHashMap<>();
     private final Parts<Terrain> terrains = new Parts<>();
     private final Parts<Overlay> overlays = new Parts<>();
@@ -113,6 +131,8 @@ final class PreviewVegetation {
         this.settings = generator.generationSettingsGetter;
         this.placedFeatures = b.level.registryAccess().registryOrThrow(Registries.PLACED_FEATURE);
         this.possibleBiomes = Set.copyOf(generator.getBiomeSource().possibleBiomes());
+        this.dungeons = dungeonFilter == null ? List.of() : b.level.registryAccess().registryOrThrow(Registries.STRUCTURE).getTag(DUNGEONS)
+                .map(t -> t.stream().map(Holder::value).toList()).orElse(List.of());
         FeatureLock.use();
     }
 
@@ -409,7 +429,7 @@ final class PreviewVegetation {
                 }
                 FeatureLock.enter();
                 try {
-                    place(e.feature, region, random, origin, lowest);
+                    place(e.feature, region, random, origin, lowest, pos, starts);
                 } catch (Exception | LinkageError | StackOverflowError | AssertionError t) {
                     region.rollback(mark);
                     disable(e.id, t);
@@ -463,7 +483,8 @@ final class PreviewVegetation {
      * Y). A position that is still at the origin's height was not given a height: such a feature finds its own. The order of
      * the random numbers is that of the game's stream: each position goes through all modifiers before the next one is made.
      */
-    private void place(PlacedFeature feature, FeatureRegion region, WorldgenRandom random, BlockPos origin, int lowest) {
+    private void place(PlacedFeature feature, FeatureRegion region, WorldgenRandom random, BlockPos origin, int lowest,
+                       ChunkPos pos, List<PreviewStructures.Start> starts) {
         PlacementContext context = new PlacementContext(region, generator, Optional.of(feature));
         ConfiguredFeature<?, ?> configured = feature.feature().value();
         Consumer<BlockPos> next = p -> {
@@ -480,6 +501,14 @@ final class PreviewVegetation {
         for (int i = modifiers.size() - 1; i >= 0; i--) {
             PlacementModifier m = modifiers.get(i);
             Consumer<BlockPos> after = next;
+            if (dungeonFilter != null && m.type() == dungeonFilter) {
+                next = p -> {
+                    if (!inDungeon(p, pos, starts)) {
+                        after.accept(p);
+                    }
+                };
+                continue;
+            }
             next = p -> {
                 Stream<BlockPos> positions = m.getPositions(context, random, p);
                 if (positions != null) { // as flatMap
@@ -488,6 +517,19 @@ final class PreviewVegetation {
             };
         }
         next.accept(origin);
+    }
+
+    private boolean inDungeon(BlockPos at, ChunkPos pos, List<PreviewStructures.Start> starts) {
+        if (starts.isEmpty()) {
+            return false;
+        }
+        StructureManager known = b.structures.manager(pos, starts);
+        for (Structure s : dungeons) {
+            if (known.getStructureAt(at, s).isValid()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void disable(String id, Throwable t) {
