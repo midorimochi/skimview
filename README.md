@@ -33,6 +33,7 @@ Put the jar in the `mods` folder of whichever side runs the world.
 ## Compatibility
 
 - **Works with:** Sodium, Lithium, ModernFix, FerriteCore, Distant Horizons, Create, Sable, Create Aeronautics, Better chunk loading, ChunkOpt, Noisium, C2ME
+- **With Distant Horizons**, terrain can disappear while you fly fast, because Distant Horizons hides nearby chunks to show its own. Set `reduceOverdrawWithFastMovement` to `false` in its config, or also install Turbo for Distant Horizons.
 - **With C2ME**, how many real chunks are loaded around you is left to C2ME. Everything else works as usual.
 - **Modded dimensions:** SkimView works on its own in every dimension that uses the game's noise-based terrain generator, which most mods do. Twilight Forest and The Aether have extra support. Advent of Ascension, Deeper and Darker and Ad Astra were tested too.
 
