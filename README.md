@@ -2,6 +2,8 @@
 
 Keeps terrain in view while flying fast, even over ungenerated areas. A NeoForge mod for Minecraft 1.21.1.
 
+**[Download on CurseForge](https://www.curseforge.com/minecraft/mc-mods/skimview)**
+
 ## What it does
 
 When you fly fast, Minecraft often struggles to load or generate chunks quickly enough. You end up flying over unloaded void while the game stutters waiting for terrain.
