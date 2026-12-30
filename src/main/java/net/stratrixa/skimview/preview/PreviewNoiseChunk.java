@@ -17,11 +17,9 @@ import net.minecraft.world.level.levelgen.blending.Blender;
  * preliminarySurfaceLevel over the whole noise height, as the real generator's noise chunk does. The aquifer and the
  * surface rules read that value, so a slice that starts above the real surface would otherwise see "no surface".
  */
-final class PreviewNoiseChunk extends NoiseChunk {
-    private final int fullMinY;
-    private final int fullTop;
-    private final int step;
-    /** Shared with the probe chunk of the same build (same column positions). Not thread-safe: one build only. */
+final class PreviewNoiseChunk extends NoiseChunk implements GroundProbe {
+    private final NoiseSettings full;
+    /** Shared with the probe of the same build (same column positions). Not thread-safe: one build only. */
     private final Long2IntOpenHashMap surface;
     private final RandomState random;
     /** finalDensity with this chunk's caches (2D parts come from the flat caches). Made on first use. */
@@ -31,15 +29,13 @@ final class PreviewNoiseChunk extends NoiseChunk {
                       NoiseGeneratorSettings settings, Aquifer.FluidPicker fluids, NoiseSettings full, Long2IntOpenHashMap surface,
                       DensityFunctions.BeardifierOrMarker structures) {
         super(cellCountXZ, random, minBlockX, minBlockZ, slice, structures, settings, fluids, Blender.empty());
-        this.fullMinY = full.minY();
-        this.fullTop = full.minY() + full.height();
-        this.step = full.getCellHeight();
+        this.full = full;
         this.surface = surface;
         this.random = random;
     }
 
-    /** The final density at a point (in this chunk: with its caches). */
-    double density(int x, int y, int z) {
+    @Override
+    public double density(int x, int y, int z) {
         if (finalDensity == null) {
             finalDensity = random.router().finalDensity().mapAll(this::wrap);
         }
@@ -49,6 +45,11 @@ final class PreviewNoiseChunk extends NoiseChunk {
 
     @Override
     public int preliminarySurfaceLevel(int x, int z) {
+        return surfaceLevel(this.initialDensityNoJaggedness, full, surface, x, z);
+    }
+
+    /** NoiseChunk.computePreliminarySurfaceLevel with the full noise height. */
+    static int surfaceLevel(DensityFunction initialDensity, NoiseSettings full, Long2IntOpenHashMap surface, int x, int z) {
         int bx = QuartPos.toBlock(QuartPos.fromBlock(x));
         int bz = QuartPos.toBlock(QuartPos.fromBlock(z));
         long key = ColumnPos.asLong(bx, bz);
@@ -57,10 +58,9 @@ final class PreviewNoiseChunk extends NoiseChunk {
             return v;
         }
         v = Integer.MAX_VALUE;
-        // NoiseChunk.computePreliminarySurfaceLevel with the full noise height
-        DensityFunction f = this.initialDensityNoJaggedness;
-        for (int y = fullTop; y >= fullMinY; y -= step) {
-            if (f.compute(new DensityFunction.SinglePointContext(bx, y, bz)) > 0.390625) {
+        int step = full.getCellHeight();
+        for (int y = full.minY() + full.height(); y >= full.minY(); y -= step) {
+            if (initialDensity.compute(new DensityFunction.SinglePointContext(bx, y, bz)) > 0.390625) {
                 v = y;
                 break;
             }

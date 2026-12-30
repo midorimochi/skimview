@@ -6,6 +6,8 @@ import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
@@ -113,6 +115,10 @@ public final class PreviewBuilder {
     /** Below Y 0. */
     private final BlockState fillDeepslate;
     private final BlockState fillFluid;
+    /** Those not in use. */
+    private final ConcurrentLinkedQueue<SliceProbe> probes = new ConcurrentLinkedQueue<>();
+    /** False once a probe failed: another mod's noise (the compiled one of C2ME) needs a real NoiseChunk. */
+    private volatile boolean lightProbe = true;
     @Nullable
     final PreviewStructures structures;
     @Nullable
@@ -423,18 +429,47 @@ public final class PreviewBuilder {
         for (int n = 0; n < LOOK_PLACES * LOOK_PLACES; n++) {
             int px = (n % LOOK_PLACES - LOOK_PLACES / 2) * LOOK_STEP * 16;
             int pz = (n / LOOK_PLACES - LOOK_PLACES / 2) * LOOK_STEP * 16;
-            PreviewNoiseChunk probe = probe(px, pz, PreviewNoiseChunk.newSurfaceCache());
-            groundRows(probe, px, pz, rows);
-            for (int y = rows[1] + ch * (CLEAR_ROWS + 1); y < noiseTop; y += ch) {
-                if (probe.density(px, y, pz) > 0.0) {
-                    return true;
+            boolean above = probe(px, pz, PreviewNoiseChunk.newSurfaceCache(), probe -> {
+                groundRows(probe, px, pz, rows);
+                for (int y = rows[1] + ch * (CLEAR_ROWS + 1); y < noiseTop; y += ch) {
+                    if (probe.density(px, y, pz) > 0.0) {
+                        return true;
+                    }
                 }
+                return false;
+            });
+            if (above) {
+                return true;
             }
         }
         return false;
     }
 
-    private PreviewNoiseChunk probe(int bx, int bz, Long2IntOpenHashMap surfaceCache) {
+    /** Looks at the density in and around a chunk. {@code look} is run again from the start if the light probe fails. */
+    private <T> T probe(int bx, int bz, Long2IntOpenHashMap surfaceCache, Function<GroundProbe, T> look) {
+        if (lightProbe) {
+            try {
+                SliceProbe p = probes.poll();
+                if (p == null) {
+                    p = new SliceProbe(random, noise);
+                }
+                p.moveTo(bx, bz, surfaceCache);
+                T found = look.apply(p);
+                probes.offer(p);
+                return found;
+            } catch (RuntimeException | LinkageError e) {
+                if (lightProbe) {
+                    lightProbe = false;
+                    SkimView.LOGGER.info("skimview: the noise of {} was changed by another mod; the ground is looked for with whole noise chunks ({})",
+                            level.dimension().location(), e.toString());
+                }
+                probes.clear();
+            }
+        }
+        return look.apply(probeChunk(bx, bz, surfaceCache));
+    }
+
+    private PreviewNoiseChunk probeChunk(int bx, int bz, Long2IntOpenHashMap surfaceCache) {
         int probeMin = Mth.clamp(Math.floorDiv(seaLevel, 16) * 16, noise.minY(), noise.minY() + noise.height() - 16);
         return noiseChunk(bx, bz, LevelHeightAccessor.create(probeMin, 16), surfaceCache, DensityFunctions.BeardifierMarker.INSTANCE);
     }
@@ -443,7 +478,7 @@ public final class PreviewBuilder {
      * In the column of a cell corner, the highest solid corner of the ground, and the highest one before {@link #CLEAR_ROWS}
      * free ones: into {@code rows}.
      */
-    private void groundRows(PreviewNoiseChunk probe, int px, int pz, int[] rows) {
+    private void groundRows(GroundProbe probe, int px, int pz, int[] rows) {
         int ch = noise.getCellHeight();
         int noiseMin = noise.minY();
         int noiseTop = noise.minY() + noise.height();
@@ -484,11 +519,14 @@ public final class PreviewBuilder {
     private int[] estimateSlice(ChunkPos pos, Long2IntOpenHashMap surfaceCache) {
         int bx = pos.getMinBlockX();
         int bz = pos.getMinBlockZ();
+        return probe(bx, bz, surfaceCache, probe -> estimateSlice(probe, bx, bz));
+    }
+
+    private int[] estimateSlice(GroundProbe probe, int bx, int bz) {
         int noiseMin = noise.minY();
         int noiseTop = noise.minY() + noise.height();
         int cw = noise.getCellWidth();
         int ch = noise.getCellHeight();
-        PreviewNoiseChunk probe = probe(bx, bz, surfaceCache);
         int[] rows = new int[2];
         int lo = Integer.MAX_VALUE;
         int hi = Integer.MIN_VALUE;
