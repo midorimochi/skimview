@@ -32,15 +32,18 @@ Put the jar in the `mods` folder of whichever side runs the world.
 
 ## Compatibility
 
-- **Works with:** Sodium, Lithium, ModernFix, FerriteCore, Distant Horizons, Create, Sable, Create Aeronautics, Better chunk loading, ChunkOpt
-- **Not recommended:** C2ME. The game starts, but most SkimView features turn themselves off.
+- **Works with:** Sodium, Lithium, ModernFix, FerriteCore, Distant Horizons, Create, Sable, Create Aeronautics, Better chunk loading, ChunkOpt, Noisium, C2ME
+- **With C2ME**, how many real chunks are loaded around you is left to C2ME. Everything else works as usual.
+- **Modded dimensions:** SkimView works on its own in every dimension that uses the game's noise-based terrain generator, which most mods do. Twilight Forest and The Aether have extra support. Advent of Ascension, Deeper and Darker and Ad Astra were tested too.
 
 ## Good to know
 
 - This is an early version that interacts closely with chunk loading. **Always back up your worlds before using it.**
 - Preview terrain includes trees and plants, but they may not match the real chunks exactly. Differences are small in most forests and larger in jungles, bamboo jungles and mangrove swamps.
-- Preview terrain has no caves, ores, mobs or structures such as villages (End Cities are the exception). They appear when the real chunks replace it.
-- Works in the Overworld and the End by default. Other dimensions can be added in the config, but they are untested.
+- Preview terrain shows structures such as villages, outposts and End Cities, including those from most mods and data packs. A structure may show up a moment after the ground. Underground structures are left out.
+- Preview terrain has no caves, ores, mobs or chest contents. They appear when the real chunks replace it.
+- In modded dimensions, some things may be missing from the preview until the real chunks arrive, such as some Twilight Forest structures and the small clouds of The Aether.
+- Superflat worlds and dimensions with a generator of their own are left alone unless you add them to `extraDimensions`. Only saved chunks can be shown early there.
 - Flying over ungenerated areas uses more CPU, and FPS may drop because there is more terrain to draw.
 - This mod does not extend your render distance.
 
@@ -52,9 +55,13 @@ Put the jar in the `mods` folder of whichever side runs the world.
 |---|---|---|
 | `previewTerrain` | `true` | Show preview terrain where nothing is generated yet |
 | `previewVegetation` | `true` | Also place trees and plants in it. `false` uses a little less CPU |
-| `dimensions` | Overworld, the End | Dimensions in which the mod works |
+| `previewStructures` | `true` | Also show structures in it. Read when a world starts |
+| `excludedDimensions` | empty | Dimensions in which the mod does nothing |
+| `extraDimensions` | empty | Dimensions to add that are not picked up automatically |
 | `fastSpeed` | `1.25` | Speed that counts as fast, in chunks per second (1 = 16 blocks per second) |
 | `previewThreads` | `0` (automatic) | Threads that build preview terrain. Read when a world starts |
+
+When an update changes the options, NeoForge rewrites the file once and keeps the old one next to it as `skimview-common-1.toml.bak`. You can delete these backups.
 
 `/skimview status` (permission level 2) shows what the mod is doing.
 
