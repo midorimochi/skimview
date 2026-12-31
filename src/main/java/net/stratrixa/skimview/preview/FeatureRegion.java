@@ -303,6 +303,16 @@ public final class FeatureRegion implements WorldGenLevel {
         return written.size();
     }
 
+    /** A write since {@link #mark} was above this Y. */
+    boolean wroteAbove(int mark, int y) {
+        for (int n = mark; n < written.size(); n++) {
+            if (minY + Overlay.y(written.getInt(n)) > y) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Takes back every write since {@link #mark}. */
     void rollback(int mark) {
         for (int n = written.size() - 1; n >= mark; n--) {

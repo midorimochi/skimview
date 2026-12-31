@@ -5,6 +5,7 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.levelgen.carver.WorldCarver;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -18,16 +19,21 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
  * real generation never waits for itself, only for the one modded feature a preview is placing at that moment. The same
  * goes for modded structures (mixins StructureMixin and StructureStartMixin), and for the few vanilla ones that do keep
  * state in static fields: strongholds and fortresses (piece weights) and jungle temples (the choice of stones). They have
- * a lock of their own, as laying out a big one takes long: features never wait for that.
+ * a lock of their own, as laying out a big one takes long: features never wait for that. Modded carvers have one as well
+ * (mixin ConfiguredWorldCarverMixin).
  */
 public final class FeatureLock {
     static final ReentrantReadWriteLock LOCK = new ReentrantReadWriteLock();
     /** For structures. Taken before {@link #LOCK} where both are needed. */
     static final ReentrantReadWriteLock STRUCTURE_LOCK = new ReentrantReadWriteLock();
+    /** For carvers. */
+    static final ReentrantReadWriteLock CARVER_LOCK = new ReentrantReadWriteLock();
     /** True once a dimension places features in previews; until then real generation does not lock. */
     private static volatile boolean used;
     /** The same for structures. */
     private static volatile boolean usedByStructures;
+    /** The same for carvers. */
+    private static volatile boolean usedByCarvers;
     /** Depth of features being placed for a preview on this thread. */
     private static final ThreadLocal<int[]> IN_PREVIEW = ThreadLocal.withInitial(() -> new int[1]);
     private static final String STRUCTURES = "net.minecraft.world.level.levelgen.structure.structures.";
@@ -54,6 +60,10 @@ public final class FeatureLock {
         usedByStructures = true;
     }
 
+    static void useForCarvers() {
+        usedByCarvers = true;
+    }
+
     static boolean isVanilla(Feature<?> feature) {
         return isVanilla(feature.getClass());
     }
@@ -70,6 +80,12 @@ public final class FeatureLock {
             return null;
         }
         return IN_PREVIEW.get()[0] == 0 ? LOCK.readLock() : LOCK.writeLock();
+    }
+
+    /** What real generation holds while this carver runs. A preview has the write lock already. */
+    @Nullable
+    public static Lock lockFor(WorldCarver<?> carver) {
+        return !usedByCarvers || IN_PREVIEW.get()[0] != 0 || isVanilla(carver.getClass()) ? null : CARVER_LOCK.readLock();
     }
 
     /** Real generation is about to lay out this structure. */

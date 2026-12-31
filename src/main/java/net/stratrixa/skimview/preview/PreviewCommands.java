@@ -668,6 +668,7 @@ public final class PreviewCommands {
         long ns = 0;
         Object2IntOpenHashMap<String> missing = new Object2IntOpenHashMap<>();
         Object2IntOpenHashMap<String> extra = new Object2IntOpenHashMap<>();
+        Object2IntOpenHashMap<String> other = new Object2IntOpenHashMap<>();
         List<String> samples = new ArrayList<>();
         net.minecraft.core.BlockPos.MutableBlockPos p = new net.minecraft.core.BlockPos.MutableBlockPos();
         for (int i = 0; i < prev.size(); i++) {
@@ -684,7 +685,12 @@ public final class PreviewCommands {
                     cols++;
                     sameTop += hp == hr ? 1 : 0;
                     nearTop += Math.abs(hp - hr) <= 1 ? 1 : 0;
-                    sameBlock += block(b, pc, x, hp, z).getBlock() == rc.getBlockState(p.set(bx + x, hr, bz + z)).getBlock() ? 1 : 0;
+                    BlockState topReal = rc.getBlockState(p.set(bx + x, hr, bz + z));
+                    BlockState topPrev = block(b, pc, x, hp, z);
+                    sameBlock += topPrev.getBlock() == topReal.getBlock() ? 1 : 0;
+                    if (hp == hr && topPrev.getBlock() != topReal.getBlock()) {
+                        other.addTo(name(topReal) + "<-" + name(topPrev), 1);
+                    }
                     boolean belowR = false;
                     boolean belowP = false;
                     for (int y = pc.computedMinY; y < Math.max(topY, hp + 1); y++) {
@@ -733,6 +739,9 @@ public final class PreviewCommands {
         lines.add(String.format("vegetation: trunk columns real %d, preview has %.1f%%, extra %.1f%%; with vegetation vs real top: sameHeight=%.1f%% within1=%.1f%% sameTopBlock=%.1f%%; build avg %.1f ms",
                 trunksReal, pct(trunksMatch, trunksReal), pct(trunksPrev - trunksMatch, Math.max(1, trunksReal)), pct(sameTop, cols), pct(nearTop, cols),
                 pct(sameBlock, cols), ns / 1e6 / prev.size()));
+        if (!other.isEmpty()) {
+            lines.add("another block at the same height (real<-preview): " + top(other));
+        }
         lines.add("vegetation missing (real<-preview): " + top(missing) + "; extra (preview->real): " + top(extra));
         lines.addAll(samples);
         return lines;

@@ -16,6 +16,7 @@
     "LevelTicksMixin",
     "EndCityPiecesMixin",
     "ConfiguredFeatureMixin",
+    "ConfiguredWorldCarverMixin",
     "StructureMixin",
     "BaseHeightMixin",
     "StructureTemplateMixin",

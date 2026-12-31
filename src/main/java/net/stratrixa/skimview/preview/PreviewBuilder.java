@@ -6,13 +6,16 @@ import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
@@ -25,6 +28,7 @@ import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.block.Block;
@@ -48,6 +52,9 @@ import net.minecraft.world.level.levelgen.NoiseSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.WorldGenerationContext;
 import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.carver.CarvingContext;
+import net.minecraft.world.level.levelgen.feature.SnowAndFreezeFeature;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.ticks.ProtoChunkTicks;
@@ -55,7 +62,7 @@ import net.stratrixa.skimview.SkimView;
 
 /**
  * Computes the terrain shape of a chunk from the seed: biomes, noise and surface of the dimension's
- * NoiseBasedChunkGenerator, like real generation but without blending, carvers or neighbours. Structures (and the ground
+ * NoiseBasedChunkGenerator, like real generation but without blending, caves or neighbours. Structures (and the ground
  * around them), trees and other surface features are added by {@link PreviewVegetation}. Pure: runs on any thread and never loads chunks or writes to the level.
  *
  * <p>In dimensions with a tall, open noise range (the overworld) only a slice of sections around the surface is
@@ -123,6 +130,12 @@ public final class PreviewBuilder {
     final PreviewStructures structures;
     @Nullable
     final TwilightForest twilightForest;
+    @Nullable
+    private final PreviewCarvers carvers;
+    /** Biomes without the freeze_top_layer feature: no snow and ice there, however cold it is. */
+    private final Set<Holder<Biome>> neverFrozen;
+    /** Known together with {@link #slices}: here and there something solid is far above the ground, and a slice must reach up to it. */
+    private volatile boolean landAbove;
 
     private PreviewBuilder(ServerLevel level, NoiseBasedChunkGenerator gen, @Nullable PreviewStructures structures) {
         this.level = level;
@@ -156,6 +169,20 @@ public final class PreviewBuilder {
         this.fillFluid = settings.defaultFluid();
         this.structures = structures;
         this.twilightForest = TwilightForest.create(level, biomeSource.possibleBiomes());
+        this.carvers = onlyAir ? null : PreviewCarvers.create(level, gen);
+        this.neverFrozen = biomeSource.possibleBiomes().stream().filter(b -> !freezes(gen.generationSettingsGetter.apply(b)))
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
+    private static boolean freezes(BiomeGenerationSettings settings) {
+        for (HolderSet<PlacedFeature> step : settings.features()) {
+            for (Holder<PlacedFeature> f : step) {
+                if (f.value().getFeatures().anyMatch(c -> c.feature() instanceof SnowAndFreezeFeature)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Server thread. null if the dimension's generator is not noise based. */
@@ -228,10 +255,11 @@ public final class PreviewBuilder {
 
         ProtoChunk proto;
         BiomeManager[] biomesAt = new BiomeManager[1];
+        PreviewNoiseChunk[] noiseAt = new PreviewNoiseChunk[1];
         int retries = 0;
         while (true) {
             int c = Cost.start(Cost.Part.FILL);
-            proto = fill(pos, useSlices ? minY : levelMinY, useSlices ? top : levelMinY + levelHeight, surfaceCache, shapes, biomesAt);
+            proto = fill(pos, useSlices ? minY : levelMinY, useSlices ? top : levelMinY + levelHeight, surfaceCache, shapes, biomesAt, noiseAt);
             Cost.end(c);
             if (!useSlices || (ordinarySea && retries >= MAX_RETRIES)) {
                 break;
@@ -258,7 +286,7 @@ public final class PreviewBuilder {
         if (!blankets.isEmpty()) {
             ProtoChunk made = blanket(proto, blankets, biomesAt[0], starts);
             if (made == null) { // failed half way, and is off now
-                made = fill(pos, proto.getMinBuildHeight(), proto.getMaxBuildHeight(), surfaceCache, shapes, biomesAt);
+                made = fill(pos, proto.getMinBuildHeight(), proto.getMaxBuildHeight(), surfaceCache, shapes, biomesAt, noiseAt);
             } else {
                 altered = true;
             }
@@ -296,10 +324,17 @@ public final class PreviewBuilder {
         for (int i = first + count; i < sectionsCount; i++) {
             sections[i] = i > first + count ? sections[i - 1] : filler(Blocks.AIR.defaultBlockState(), sections[i - 1]);
         }
+        if (carvers != null && carvers.near(pos)) {
+            // the height the generator gives for a place (for structures) is the one before
+            altered = true;
+            int c = Cost.start(Cost.Part.CARVE);
+            carve(pos, sections, first, count, biomesAt[0], noiseAt[0], useSlices ? minY : Integer.MIN_VALUE, useSlices ? top : Integer.MAX_VALUE, surfaceCache);
+            Cost.end(c);
+        }
 
         int computedMin = useSlices ? minY : noiseMin;
         int computedTop = useSlices ? top : noiseTop;
-        java.util.Set<Holder<Biome>> set = null;
+        Set<Holder<Biome>> set = null;
         if (forFeatures) {
             set = new java.util.HashSet<>();
             for (int i = first; i < first + count; i++) {
@@ -307,7 +342,56 @@ public final class PreviewBuilder {
             }
         }
         return new Terrain(sections, computedMin, computedTop, retries, ocean, altered,
-                forFeatures ? Terrain.heights(sections, levelMinY) : null, set == null ? null : java.util.Set.copyOf(set));
+                forFeatures ? Terrain.heights(sections, levelMinY) : null, set == null ? null : Set.copyOf(set));
+    }
+
+    /**
+     * Craters and the like. They may reach below the computed part.
+     *
+     * @param sections of the whole dimension, those from {@code first} on ({@code count} of them) not shared with anything; changed here
+     * @param noise    what made the blocks from minY (inclusive) to top (exclusive)
+     */
+    private void carve(ChunkPos pos, LevelChunkSection[] sections, int first, int count, BiomeManager biomesAt, PreviewNoiseChunk noise,
+                       int minY, int top, Long2IntOpenHashMap surfaceCache) {
+        LevelChunkSection[] own = new LevelChunkSection[sectionsCount];
+        for (int i = 0; i < sectionsCount; i++) {
+            own[i] = i >= first && i < first + count ? sections[i] : copySection(sections[i]);
+        }
+        LevelHeightAccessor height = LevelHeightAccessor.create(levelMinY, levelHeight);
+        ProtoChunk proto = new ProtoChunk(pos, UpgradeData.EMPTY, own, new ProtoChunkTicks<>(), new ProtoChunkTicks<>(), height, biomes, null);
+        proto.setPersistedStatus(ChunkStatus.BIOMES);
+        Heightmap.primeHeightmaps(proto, ChunkStatus.BIOMES.heightmapsAfter());
+        Aquifer aquifer = new Aquifer() {
+            private Aquifer last = noise.aquifer();
+            @Nullable
+            private Aquifer beyond;
+
+            @Nullable
+            @Override
+            public BlockState computeSubstance(DensityFunction.FunctionContext at, double density) {
+                if (at.blockY() >= minY && at.blockY() < top) {
+                    last = noise.aquifer();
+                } else {
+                    if (beyond == null) {
+                        beyond = noiseChunk(pos.getMinBlockX(), pos.getMinBlockZ(), height, surfaceCache, DensityFunctions.BeardifierMarker.INSTANCE).aquifer();
+                    }
+                    last = beyond;
+                }
+                return last.computeSubstance(at, density);
+            }
+
+            @Override
+            public boolean shouldScheduleFluidUpdate() {
+                return last.shouldScheduleFluidUpdate();
+            }
+        };
+        carvers.carve(proto, new CarvingContext(gen, level.registryAccess(), height, noise, random, settings.surfaceRule()), biomesAt::getBiome, aquifer);
+        for (int i = 0; i < sectionsCount; i++) {
+            // a filler section that is still one block stays the shared one
+            if (own[i] != sections[i] && own[i].getStates().data.configuration().bits() > 0) {
+                sections[i] = own[i];
+            }
+        }
     }
 
     /** A section of one block, with the biomes of another one (shared: they never change). */
@@ -333,7 +417,7 @@ public final class PreviewBuilder {
     }
 
     /**
-     * Ice on water and a snow layer in cold places, as the freeze_top_layer feature does (biomes unzoomed): on the
+     * Ice on water and a snow layer in cold places, as the freeze_top_layer feature does where a biome has it (biomes unzoomed): on the
      * highest block that stops movement or is a fluid (so also on leaves), unless a plant stands there.
      */
     private void freezeTop(ChunkPos pos, LevelChunkSection[] sections, boolean[] owned) {
@@ -360,7 +444,11 @@ public final class PreviewBuilder {
                 }
                 int si = (y - levelMinY) >> 4;
                 int ai = (y + 1 - levelMinY) >> 4;
-                Biome biome = sections[ai].getNoiseBiome(x >> 2, ((y + 1) & 15) >> 2, z >> 2).value();
+                Holder<Biome> here = sections[ai].getNoiseBiome(x >> 2, ((y + 1) & 15) >> 2, z >> 2);
+                if (neverFrozen.contains(here)) {
+                    continue;
+                }
+                Biome biome = here.value();
                 // as Biome.shouldFreeze (only a water source block) and SnowLayerBlock.canSurvive
                 if (state.is(Blocks.WATER) && state.getFluidState().isSource()) {
                     if (biome.coldEnoughToSnow(p.set(pos.getMinBlockX() + x, y, pos.getMinBlockZ() + z))) {
@@ -397,8 +485,8 @@ public final class PreviewBuilder {
 
     /**
      * Whether previews of this dimension are slices. One like the overworld is taken as it is. In any other, some places far
-     * apart are looked at first: a lid or land high over the ground would be missing in a slice, and then the whole height
-     * is computed. Some 10 ms the first time.
+     * apart are looked at first: a lid or land high over the ground would be missing in a slice. If there is some at most places,
+     * the whole height is computed; if at a few, each slice looks for it ({@link #highestLand}). Some 10 ms the first time.
      */
     boolean slices() {
         Boolean known = slices;
@@ -406,10 +494,13 @@ public final class PreviewBuilder {
             synchronized (this) {
                 known = slices;
                 if (known == null) {
-                    known = !landOverGround();
+                    int above = landOverGround();
+                    int places = LOOK_PLACES * LOOK_PLACES;
+                    known = above <= places / 2;
+                    landAbove = above > 0;
                     slices = known;
-                    SkimView.LOGGER.info("skimview: preview terrain for {}: {}", level.dimension().location(), known ? "surface slices"
-                            : "full height, as there is something solid far above the ground");
+                    SkimView.LOGGER.info("skimview: preview terrain for {}: {}{}", level.dimension().location(), known ? "surface slices" : "full height",
+                            above == 0 ? "" : ", as there is something solid far above the ground at " + above + " of " + places + " places");
                 }
             }
         }
@@ -422,7 +513,9 @@ public final class PreviewBuilder {
         return known == null ? "surface slices or full height, seen when the first is made" : known ? "surface slices" : "full height";
     }
 
-    private boolean landOverGround() {
+    /** At how many of the places. */
+    private int landOverGround() {
+        int found = 0;
         int ch = noise.getCellHeight();
         int noiseTop = noise.minY() + noise.height();
         int[] rows = new int[2];
@@ -439,10 +532,10 @@ public final class PreviewBuilder {
                 return false;
             });
             if (above) {
-                return true;
+                found++;
             }
         }
-        return false;
+        return found;
     }
 
     /** Looks at the density in and around a chunk. {@code look} is run again from the start if the light probe fails. */
@@ -538,6 +631,9 @@ public final class PreviewBuilder {
                 hi = Math.max(hi, rows[1]);
             }
         }
+        if (landAbove) {
+            hi = highestLand(probe, bx, bz, hi);
+        }
         int seaTop = fillFluid.getFluidState().isEmpty() ? noiseMin : Math.floorDiv(seaLevel, 16) * 16 + 16;
         // the surface lies between the highest solid corner and the corner above it
         boolean ocean = ordinarySea && hi + ch <= seaLevel;
@@ -546,6 +642,23 @@ public final class PreviewBuilder {
         minY = Mth.clamp(minY, noiseMin, noiseTop - 16);
         top = Mth.clamp(top, minY + 16, noiseTop);
         return new int[] {minY, top, ocean ? 1 : 0};
+    }
+
+    /** The highest solid corner of all cells of the chunk, if it is higher than this. Between free corners there is nothing. */
+    private int highestLand(GroundProbe probe, int bx, int bz, int known) {
+        int cw = noise.getCellWidth();
+        int ch = noise.getCellHeight();
+        int highest = known;
+        for (int x = 0; x <= 16; x += cw) {
+            for (int z = 0; z <= 16; z += cw) {
+                for (int y = noise.minY() + noise.height() - ch; y > highest; y -= ch) {
+                    if (probe.density(bx + x, y, bz + z) > 0.0) {
+                        highest = y;
+                    }
+                }
+            }
+        }
+        return highest;
     }
 
     /** What structures add to the density of the ground. */
@@ -604,13 +717,16 @@ public final class PreviewBuilder {
      * Biomes, noise and surface of the blocks minY (inclusive) to top (exclusive), as a ProtoChunk of that height.
      *
      * @param biomesAt gets the biomes in and around the chunk, as the surface sees them
+     * @param noiseAt  gets the noise
      */
-    private ProtoChunk fill(ChunkPos pos, int minY, int top, Long2IntOpenHashMap surfaceCache, List<DensityFunction> shapes, BiomeManager[] biomesAt) {
+    private ProtoChunk fill(ChunkPos pos, int minY, int top, Long2IntOpenHashMap surfaceCache, List<DensityFunction> shapes, BiomeManager[] biomesAt,
+                            PreviewNoiseChunk[] noiseAt) {
         LevelHeightAccessor height = LevelHeightAccessor.create(minY, top - minY);
         ProtoChunk proto = new ProtoChunk(pos, UpgradeData.EMPTY, height, biomes, null);
         PreviewNoiseChunk nc = noiseChunk(pos.getMinBlockX(), pos.getMinBlockZ(), height, surfaceCache,
                 shapes.isEmpty() ? DensityFunctions.BeardifierMarker.INSTANCE : new Shapes(shapes));
         proto.getOrCreateNoiseChunk(c -> nc);
+        noiseAt[0] = nc;
         long p0 = System.nanoTime();
         gen.doCreateBiomes(Blender.empty(), random, noStructures, proto);
         proto.setPersistedStatus(ChunkStatus.BIOMES);
