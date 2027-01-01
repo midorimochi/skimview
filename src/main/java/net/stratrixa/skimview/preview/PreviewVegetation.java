@@ -41,6 +41,10 @@ import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.minecraft.world.level.levelgen.feature.SnowAndFreezeFeature;
+import net.minecraft.world.level.levelgen.feature.SpikeFeature;
+import net.minecraft.world.level.levelgen.placement.CountOnEveryLayerPlacement;
+import net.minecraft.world.level.levelgen.placement.HeightmapPlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.placement.PlacementContext;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
@@ -69,14 +73,23 @@ import net.stratrixa.skimview.standin.BuildPool;
 final class PreviewVegetation {
     /**
      * Steps whose features are placed. The others are underground, are structures, or do not show (ores, springs): of those
-     * only the features of mods that reach the surface all the same ({@link Deep}).
+     * only what belongs to the surface all the same ({@link #onSurface}), and the features of mods that reach it ({@link Deep}).
      */
     private static final Set<Integer> SHOWN = Set.of(
             GenerationStep.Decoration.RAW_GENERATION.ordinal(), GenerationStep.Decoration.LOCAL_MODIFICATIONS.ordinal(),
             GenerationStep.Decoration.SURFACE_STRUCTURES.ordinal(), GenerationStep.Decoration.VEGETAL_DECORATION.ordinal());
-    /** All but the last one, which is snow and ice ({@link PreviewBuilder#finish}). */
-    private static final int STEPS = GenerationStep.Decoration.TOP_LAYER_MODIFICATION.ordinal();
-    private static final Entry[][] NO_FEATURES = new Entry[STEPS][0];
+    private static final int ORES = GenerationStep.Decoration.UNDERGROUND_ORES.ordinal();
+    /** Snow and ice, which are not placed as a feature ({@link PreviewBuilder#finish}), and what some packs add to it. */
+    private static final int LAST = GenerationStep.Decoration.TOP_LAYER_MODIFICATION.ordinal();
+    private static final int STEPS = LAST + 1;
+    private static final Plan NO_FEATURES = new Plan(new Entry[STEPS][0], new int[STEPS]);
+
+    /**
+     * BCLib (with BetterEnd) turns the seed of the decoration by one more bit for each structure and feature of a chunk in
+     * turn, in all dimensions. Without that every tree would stand elsewhere. Seen by what its mixin adds to the class.
+     */
+    static final boolean SEED_TURNS = Arrays.stream(ChunkGenerator.class.getDeclaredMethods())
+            .anyMatch(m -> m.getName().contains("bclib") && m.getName().endsWith("updateFeatureSeed"));
 
     /**
      * The Aether keeps its trees out of its dungeons with a placement filter that looks them up in the real level, and that
@@ -110,12 +123,24 @@ final class PreviewVegetation {
     @Nullable
     private final PlacementModifierType<?> dungeonFilter = BuiltInRegistries.PLACEMENT_MODIFIER_TYPE.get(DUNGEON_FILTER);
     private final List<Structure> dungeons;
-    private final Map<Set<Holder<Biome>>, Entry[][]> plans = new ConcurrentHashMap<>();
+    /** Structures of the registry by step; all 0 if the world has none. */
+    private final int[] structuresIn = new int[STEPS];
+    private final Map<Set<Holder<Biome>>, Plan> plans = new ConcurrentHashMap<>();
     private final Parts<Terrain> terrains = new Parts<>();
     private final Parts<Overlay> overlays = new Parts<>();
 
-    /** A placed feature: its index in the step (part of the seed), and whether any part of it is a mod's. */
-    private record Entry(PlacedFeature feature, String id, boolean modded, int index, Deep deep) {}
+    /**
+     * A placed feature: its index in the step (part of the seed), whether any part of it is a mod's, and whether it is placed
+     * because of its step or its placement.
+     */
+    private record Entry(PlacedFeature feature, String id, boolean modded, int index, boolean shown, Deep deep, int nth) {}
+
+    /**
+     * The features to place by step.
+     *
+     * @param before how many structures and features the game has gone through before each step ({@link #SEED_TURNS})
+     */
+    private record Plan(Entry[][] steps, int[] before) {}
 
     /**
      * Whether a mod's feature changes the surface though it is placed far below it (the snow on the Mars of Cosmonautics
@@ -155,6 +180,11 @@ final class PreviewVegetation {
         this.possibleBiomes = Set.copyOf(generator.getBiomeSource().possibleBiomes());
         this.dungeons = dungeonFilter == null ? List.of() : b.level.registryAccess().registryOrThrow(Registries.STRUCTURE).getTag(DUNGEONS)
                 .map(t -> t.stream().map(Holder::value).toList()).orElse(List.of());
+        if (b.level.getServer().getWorldData().worldGenOptions().generateStructures()) {
+            for (Structure s : b.level.registryAccess().registryOrThrow(Registries.STRUCTURE)) {
+                structuresIn[s.step().ordinal()]++;
+            }
+        }
         FeatureLock.use();
     }
 
@@ -422,7 +452,7 @@ final class PreviewVegetation {
         if (!features && starts.isEmpty()) {
             return Overlay.EMPTY;
         }
-        Entry[][] plan = features ? plan(around) : NO_FEATURES;
+        Plan plan = features || SEED_TURNS && readable ? plan(around) : NO_FEATURES;
         FeatureRegion region = new FeatureRegion(b, pos, around);
         if (!starts.isEmpty() && GroundShape.apply(pos, starts, b.structures.manager(pos, starts), region)) {
             region.groundDone();
@@ -435,17 +465,17 @@ final class PreviewVegetation {
         boolean timed = profile;
         int next = 0;
         for (int s = 0; s < STEPS; s++) {
-            boolean shown = SHOWN.contains(s);
             // in each step the structures come before the features
-            next = structures(pos, starts, next, s, region, random, seed, lowest);
-            for (Entry e : plan[s]) {
-                if (!DISABLED.isEmpty() && DISABLED.containsKey(e.id)) {
+            next = structures(pos, starts, next, s, region, random, seed, lowest, plan.before[s]);
+            for (Entry e : plan.steps[s]) {
+                if (!features || !DISABLED.isEmpty() && DISABLED.containsKey(e.id)) {
                     continue;
                 }
+                boolean shown = e.shown;
                 if (!shown && !e.deep.reachesSurface && e.deep.tried.get() >= Deep.CHUNKS) {
                     continue;
                 }
-                random.setFeatureSeed(seed, e.index, s);
+                random.setFeatureSeed(turned(seed, e.nth), e.index, s);
                 int mark = region.mark();
                 long f0 = timed ? System.nanoTime() : 0;
                 if (e.modded) {
@@ -460,8 +490,11 @@ final class PreviewVegetation {
                         place(e.feature, region, random, origin, lowest, anywhere, pos, starts);
                     }
                 } catch (Exception | LinkageError | StackOverflowError | AssertionError t) {
-                    region.rollback(mark);
-                    disable(e.id, t);
+                    // a vanilla feature that makes a mob or the like does that last (the obsidian pillars of the End): what stands, stays
+                    if (e.modded || !(t instanceof FeatureRegion.NoLevel)) {
+                        region.rollback(mark);
+                        disable(e.id, t);
+                    }
                 } finally {
                     FeatureLock.exit();
                     if (e.modded) {
@@ -473,31 +506,34 @@ final class PreviewVegetation {
                 }
             }
         }
-        structures(pos, starts, next, Integer.MAX_VALUE, region, random, seed, lowest);
         return region.overlay();
     }
 
     /** Places the starts from number {@code next} on whose step is not after {@code step}. @return the first one left */
     private int structures(ChunkPos pos, List<PreviewStructures.Start> starts, int next, int step, FeatureRegion region, WorldgenRandom random,
-                           long seed, int lowest) {
+                           long seed, int lowest, int before) {
         PreviewStructures.Info last = null;
         while (next < starts.size() && starts.get(next).info().step() <= step) {
             PreviewStructures.Start s = starts.get(next++);
             if (s.info() != last) {
                 last = s.info();
-                random.setFeatureSeed(seed, last.index(), last.step());
+                random.setFeatureSeed(turned(seed, before + last.index()), last.index(), last.step());
             }
             b.structures.place(s, region, b.structures.manager(pos, starts), random, pos, lowest, waits);
         }
         return next;
     }
 
-    private Entry[][] plan(Terrain[] around) {
+    private static long turned(long seed, int nth) {
+        return SEED_TURNS ? Long.rotateRight(seed, nth) : seed;
+    }
+
+    private Plan plan(Terrain[] around) {
         Set<Holder<Biome>> biomes = new HashSet<>();
         for (Terrain t : around) {
             biomes.addAll(t.biomes);
         }
-        Entry[][] plan = plans.get(biomes);
+        Plan plan = plans.get(biomes);
         if (plan == null) {
             plan = plan(biomes);
             if (plans.size() < 4096) {
@@ -599,9 +635,13 @@ final class PreviewVegetation {
     }
 
     /** The features of the steps for a set of biomes, in the order and with the indices of applyBiomeDecoration. */
-    private Entry[][] plan(Set<Holder<Biome>> biomes) {
+    private Plan plan(Set<Holder<Biome>> biomes) {
         Entry[][] plan = new Entry[STEPS][];
+        int[] before = new int[STEPS];
+        int nth = 0;
         for (int step = 0; step < STEPS; step++) {
+            before[step] = nth;
+            nth += structuresIn[step];
             TreeSet<Integer> indices = new TreeSet<>();
             if (step < steps.size()) {
                 for (Holder<Biome> h : biomes) {
@@ -618,17 +658,34 @@ final class PreviewVegetation {
             }
             List<Entry> out = new ArrayList<>();
             for (int index : indices) {
-                Entry e = entry(steps.get(step).features().get(index), index);
-                if (e.deep != null || SHOWN.contains(step)) {
+                Entry e = entry(steps.get(step).features().get(index), index, step, nth++);
+                if (e.shown || e.deep != null && step != LAST) {
                     out.add(e);
                 }
             }
             plan[step] = out.toArray(new Entry[0]);
         }
-        return plan;
+        return new Plan(plan, before);
     }
 
-    private Entry entry(PlacedFeature f, int index) {
+    /**
+     * Whether a feature of a step that is not shown is on the surface. Packs use the steps for the order only: the trees of a
+     * savanna of Terralith are in the one of springs. A place that is taken from a height map or from the top of a layer is
+     * the surface; of islands, all but the ores is. The last step counts for islands only: elsewhere it is about the snow. There
+     * it has the pillars of the End in some packs, and much that goes through whole chunks to change a few blocks, which is left out.
+     */
+    private boolean onSurface(PlacedFeature f, int step) {
+        if (f.feature().value().feature() instanceof SnowAndFreezeFeature) {
+            return false;
+        }
+        boolean top = f.placement().stream().anyMatch(m -> m instanceof HeightmapPlacement || m instanceof CountOnEveryLayerPlacement);
+        if (step == LAST) {
+            return b.islands() && (top || f.feature().value().feature() instanceof SpikeFeature);
+        }
+        return top || step != ORES && b.islands();
+    }
+
+    private Entry entry(PlacedFeature f, int index, int step, int nth) {
         String id = placedFeatures.getResourceKey(f).map(k -> k.location().toString()).orElseGet(f::toString);
         boolean modded;
         try {
@@ -637,7 +694,7 @@ final class PreviewVegetation {
             modded = true;
         }
         boolean own = !FeatureLock.isVanilla(f.feature().value().feature());
-        return new Entry(f, id, modded, index, own ? deep.computeIfAbsent(f, k -> new Deep()) : null);
+        return new Entry(f, id, modded, index, SHOWN.contains(step) || onSurface(f, step), own ? deep.computeIfAbsent(f, k -> new Deep()) : null, nth);
     }
 
     // ---------------------------------------------------------------- statistics

@@ -253,9 +253,22 @@ public final class PreviewCommands {
                 lines.add(String.format("SCALE %d threads: %.2f s = %.0f chunks/s", threads, secs, n / secs));
             }
         }
-        if (b.slices()) {
+        if (b.slices() || b.islands()) {
             double full = runOnPool(pool, chunks, p -> b.build(p, PreviewBuilder.Mode.FULL), new AtomicReferenceArray<>(n));
             lines.add(String.format("pool, whole noise height (reference): %.2f s = %.0f chunks/s", full, n / full));
+            if (b.islands()) {
+                long other = 0;
+                for (ChunkPos p : chunks) {
+                    LevelChunkSection[] is = b.terrain(p, PreviewBuilder.Mode.PREVIEW, false).sections;
+                    LevelChunkSection[] whole = b.terrain(p, PreviewBuilder.Mode.FULL, false).sections;
+                    for (int i = 0; i < is.length; i++) {
+                        for (int k = 0; k < 4096; k++) {
+                            other += is[i].getBlockState(k & 15, k >> 8, k >> 4 & 15) == whole[i].getBlockState(k & 15, k >> 8, k >> 4 & 15) ? 0 : 1;
+                        }
+                    }
+                }
+                lines.add("islands: " + other + " blocks of the terrain are not those of the whole noise height");
+            }
         }
 
         // packets: decode them as the client would and check the shape
@@ -467,7 +480,7 @@ public final class PreviewCommands {
                 if (veg != null) {
                     vf.add(CompletableFuture.supplyAsync(() -> veg.build(p), ex));
                 }
-                if (b.slices()) {
+                if (b.slices() || b.islands()) {
                     ff.add(CompletableFuture.supplyAsync(() -> b.build(p, PreviewBuilder.Mode.FULL), ex));
                 }
             }
@@ -537,7 +550,7 @@ public final class PreviewCommands {
 
         for (int i = 0; i < n; i++) {
             PreviewChunk pc = pf.get(i).join();
-            PreviewChunk full = b.slices() ? ff.get(i).join() : null;
+            PreviewChunk full = b.slices() || b.islands() ? ff.get(i).join() : null;
             LevelChunk rc = real.get(i);
             int bx = rc.getPos().getMinBlockX();
             int bz = rc.getPos().getMinBlockZ();
@@ -613,7 +626,7 @@ public final class PreviewCommands {
                 lines.addAll(StructureCompare.run(store, withTrees, real, light));
             }
         }
-        if (b.slices()) {
+        if (b.slices() || b.islands()) {
             lines.add(String.format("vs whole noise height: sameHeight=%.2f%% within1=%.2f%% sameTopBlock=%.2f%% water %.1f%% diffs(full-preview)=%s",
                     pct(fSame, cols), pct(fNear, cols), pct(fTop, cols), pct(waterF, cols), fDiffs));
             lines.addAll(fSamples);

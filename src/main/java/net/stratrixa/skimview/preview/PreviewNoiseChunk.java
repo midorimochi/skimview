@@ -74,4 +74,10 @@ final class PreviewNoiseChunk extends NoiseChunk implements GroundProbe {
         m.defaultReturnValue(Integer.MIN_VALUE);
         return m;
     }
+
+    /** For the biomes of this chunk, as real generation has it. */
+    net.minecraft.world.level.biome.Climate.Sampler climate(net.minecraft.world.level.levelgen.NoiseRouter router,
+                                                            java.util.List<net.minecraft.world.level.biome.Climate.ParameterPoint> spawnTarget) {
+        return cachedClimateSampler(router, spawnTarget);
+    }
 }

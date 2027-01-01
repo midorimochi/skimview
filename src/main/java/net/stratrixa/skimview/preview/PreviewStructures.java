@@ -488,7 +488,9 @@ public final class PreviewStructures {
         if (DISABLED.containsKey(i.id)) {
             return Made.UNKNOWN;
         }
-        if (biomes.stream().noneMatch(i.structure.biomes()::contains)) {
+        // one that may stand in a cave biome (a ruined portal deep down) has to be tried: if it is there, no other of its set is
+        if (biomes.stream().noneMatch(i.structure.biomes()::contains)
+                && i.structure.biomes().stream().noneMatch(b -> b.is(net.neoforged.neoforge.common.Tags.Biomes.IS_UNDERGROUND))) {
             return Made.NONE;
         }
         if (i.structure.getClass() == OceanMonumentStructure.class && !seaAt(pos)) {
