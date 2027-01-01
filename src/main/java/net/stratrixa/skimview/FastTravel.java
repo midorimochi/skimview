@@ -81,7 +81,7 @@ public final class FastTravel {
         return level.getChunkSource().chunkMap.getDistanceManager();
     }
 
-    /** The view distance the PLAYER tickets use in this level (ChunkMap.serverViewDistance). */
+    /** The view distance the PLAYER tickets use in this level (ChunkMap.viewDistance). */
     static int viewDistance(ServerLevel level) {
         return distanceManager(level).playerTicketManager.viewDistance;
     }
@@ -91,7 +91,7 @@ public final class FastTravel {
      * radius and loads the rest itself.
      */
     static int serverViewDistance(ServerLevel level) {
-        return level.getChunkSource().chunkMap.serverViewDistance;
+        return level.getChunkSource().chunkMap.viewDistance;
     }
 
     static int penalty(ServerPlayer player) {

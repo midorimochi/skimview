@@ -48,6 +48,11 @@ final class PreviewNoiseChunk extends NoiseChunk implements GroundProbe {
         return surfaceLevel(this.initialDensityNoJaggedness, full, surface, x, z);
     }
 
+    @Override
+    public int surfaceAt(int x, int z) {
+        return preliminarySurfaceLevel(x, z);
+    }
+
     /** NoiseChunk.computePreliminarySurfaceLevel with the full noise height. */
     static int surfaceLevel(DensityFunction initialDensity, NoiseSettings full, Long2IntOpenHashMap surface, int x, int z) {
         int bx = QuartPos.toBlock(QuartPos.fromBlock(x));
@@ -73,5 +78,11 @@ final class PreviewNoiseChunk extends NoiseChunk implements GroundProbe {
         Long2IntOpenHashMap m = new Long2IntOpenHashMap();
         m.defaultReturnValue(Integer.MIN_VALUE);
         return m;
+    }
+
+    /** For the biomes of this chunk, as real generation has it. */
+    net.minecraft.world.level.biome.Climate.Sampler climate(net.minecraft.world.level.levelgen.NoiseRouter router,
+                                                            java.util.List<net.minecraft.world.level.biome.Climate.ParameterPoint> spawnTarget) {
+        return cachedClimateSampler(router, spawnTarget);
     }
 }

@@ -8,6 +8,7 @@ import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
 import java.util.ArrayList;
 import java.util.List;
+import com.mojang.datafixers.util.Either;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -15,25 +16,25 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
+import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkLevel;
 import net.minecraft.server.level.ChunkMap;
-import net.minecraft.server.level.ChunkResult;
 import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.neoforged.fml.ModList;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.stratrixa.skimview.ChunkSystemCheck;
 import net.stratrixa.skimview.Config;
 import net.stratrixa.skimview.Dimensions;
@@ -50,8 +51,8 @@ public final class StandIns {
     /** True while any zone exists. The hooks read only this (the getChunk hook also the physics depth) when there is none. Server thread. */
     public static boolean ACTIVE;
     /**
-     * Depth of Sable physics calls that read blocks (RapierPhysicsPipeline.handleBlockChange and
-     * handleChunkSectionAddition) on the server thread. While above 0, stand-ins are handed out outside the zones too.
+     * Depth of physics calls of a ship mod that read blocks, on the server thread. While above 0, stand-ins are handed out
+     * outside the zones too. (Nothing calls enterPhysicsRead on 1.20.1; see ShipSupport.)
      */
     private static int physicsReadDepth;
     /** Above 0 while deferred block updates of a chunk outside every zone are applied (server thread). */
@@ -59,7 +60,9 @@ public final class StandIns {
 
     private static MinecraftServer server;
     private static BuildPool pool;
-    private static boolean sable;
+    /** The ship mod that is installed, or null. */
+    @Nullable
+    private static ShipSupport ships;
     /** Where stand-in contents come from when a chunk has no full chunk on disk. null until the preview exists (M2). */
     @Nullable
     private static FallbackSource fallback;
@@ -102,13 +105,9 @@ public final class StandIns {
     public static long setBlockNanos;
     public static long setBlockMaxNanos;
     public static long sectionsSwapped;
-    /** Stand-ins handed out outside every zone while Sable's physics read blocks. */
+    /** Stand-ins handed out outside every zone while a ship mod's physics read blocks. */
     public static long physicsReads;
     public static long postProcessScopes;
-    /** Unload tasks of chunks that had been loaded again, dropped instead of queued again (any thread; a rough count). */
-    public static volatile long staleUnloads;
-    /** Unload tasks of chunk holders that are never ready for saving (Sable's plot chunks), not queued. Server thread. */
-    public static long neverReadyUnloads;
     public static long prefetchRequests;
     /** Builds ahead that were withdrawn before they started (the player went past them). */
     public static long prefetchWithdrawn;
@@ -116,7 +115,7 @@ public final class StandIns {
     public static long protoStructureAnswers;
     /** Updates in a replay scope put off because they read or changed a chunk that only has inexact contents. */
     public static long inexactDeferrals;
-    /** Reads of preview contents inside a replay scope (outside Sable's physics). Must stay 0. */
+    /** Reads of preview contents inside a replay scope (outside a ship mod's physics). Must stay 0. */
     public static long previewReadsInScope;
     /**
      * Updates in a replay scope that were stopped part way by a chunk without exact contents (not seen by the check of the
@@ -129,7 +128,7 @@ public final class StandIns {
     public static long exactNotReady;
     /** Physics reads outside the zones answered with air because the stand-in was not made yet. */
     public static long physicsAir;
-    /** Chunks answered with air, and how many of them were swapped in Sable once their stand-in was made. */
+    /** Chunks answered with air, and how many of them were swapped in the physics once their stand-in was made. */
     public static long airChunksSeen;
     public static long airSwappedReady;
     /** Chunk that the read of the queued neighbour update being run hit (NO_CHUNK = none). Server thread. */
@@ -169,24 +168,15 @@ public final class StandIns {
         pendingNeighbor = NO_CHUNK;
         SyncStats.READS_OUT.set(0);
         resetStats();
-        staleUnloads = 0;
-        neverReadyUnloads = 0;
         server = srv;
         pool = new BuildPool(Tuning.previewThreads(), Config.WORKER_NICE.get());
         EarlyClasses.load(pool);
         if (Features.foreignChunkSystem()) {
             RegionReads.start();
         }
-        sable = ModList.get().isLoaded("sable");
-        if (sable) {
-            try {
-                SableBridge.init();
-            } catch (Throwable t) {
-                logOnce("looking at Sable failed", t);
-            }
-        }
+        ships = ShipSupport.find();
         SkimView.LOGGER.info("skimview: stand-in chunks {} ({} thread(s){})", Features.standIn() ? "on" : "off",
-                Tuning.previewThreads(), sable ? ", Sable found" : "");
+                Tuning.previewThreads(), ships != null ? ", ships: " + ships.shipMod() : "");
     }
 
     /** Server stopping (before the levels save): every lifted chunk back to its real state, everything forgotten. */
@@ -232,6 +222,7 @@ public final class StandIns {
             pool = null;
         }
         RegionReads.stop();
+        ships = null;
         server = null;
     }
 
@@ -266,13 +257,13 @@ public final class StandIns {
         fallback = source;
         for (StandInStore s : STORES.values()) {
             // The store goes away with what it handed out: swap those sections now, or they would stay stand-in terrain.
-            if (sable && (!s.handedOut.isEmpty() || !s.pendingSwaps.isEmpty())) {
+            if (ships != null && (!s.handedOut.isEmpty() || !s.pendingSwaps.isEmpty())) {
                 try {
                     LongOpenHashSet keys = new LongOpenHashSet(s.handedOut);
                     keys.addAll(s.pendingSwaps);
                     LongOpenHashSet preview = new LongOpenHashSet(s.handedOutPreview);
                     preview.addAll(s.pendingSwapsPreview);
-                    sectionsSwapped += SableBridge.swapSections(s.level, new LongArrayList(keys), preview);
+                    sectionsSwapped += ships.swapSections(s.level, new LongArrayList(keys), preview);
                 } catch (Throwable t) {
                     logOnce("swapping physics sections failed", t);
                 }
@@ -280,6 +271,31 @@ public final class StandIns {
             s.clear();
         }
         STORES.clear();
+    }
+
+    /**
+     * The blocks of a chunk for a ship's physics that is handed its terrain ({@link ShipSupport#giveTerrain}): the real chunk if
+     * it is loaded, else its stand-in if that is made. Else null, and the stand-in is being made. Never waits.
+     */
+    @Nullable
+    static LevelChunk shipTerrain(ServerLevel level, long key) {
+        ChunkHolder h = level.getChunkSource().chunkMap.visibleChunkMap.get(key);
+        if (h != null && full(h) instanceof LevelChunk real) {
+            return real;
+        }
+        StandInStore s = store(level);
+        StandInChunk c = readyOrLive(level, s, key);
+        if (c == null) {
+            int x = ChunkPos.getX(key);
+            int z = ChunkPos.getZ(key);
+            int d = zoneDistance(level, x, z);
+            boolean near = d <= Config.ZONE_RADIUS.get();
+            if (s.prefetch(key, near ? BuildPool.CLASS_CRITICAL : BuildPool.CLASS_STAND_IN,
+                    near ? nearScore(d, 0, server.getTickCount()) : d == Integer.MAX_VALUE ? 1e9 : (double) d * d, Config.STAND_IN_CACHE_CHUNKS.get())) {
+                prefetchRequests++;
+            }
+        }
+        return c;
     }
 
     /** True if stand-ins can be made where nothing is generated (only then may PLAYER tickets be dropped there). */
@@ -408,7 +424,7 @@ public final class StandIns {
         activeZone.add(zone);
     }
 
-    /** End of the feeder's fast-travel step: zones, building ahead, lifting, the Sable swap. */
+    /** End of the feeder's fast-travel step: zones, building ahead, lifting, the swap of physics sections. */
     public static void endTick() {
         if (server == null) {
             return;
@@ -465,6 +481,9 @@ public final class StandIns {
             lift();
         } catch (Throwable t) {
             logOnce("lifting chunks failed", t);
+        }
+        if (ships != null) {
+            ships.giveTerrain(new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>(zoneLevel));
         }
         try {
             swap();
@@ -548,7 +567,7 @@ public final class StandIns {
     private static void prefetch() {
         if (activePlayers.isEmpty() && startCount == 0) {
             for (StandInStore s : STORES.values()) {
-                s.retain(it.unimi.dsi.fastutil.longs.LongSets.EMPTY_SET, key -> false);
+                s.retain(key -> ships != null && ships.wantsTerrain(s.level, key), key -> false);
             }
             return;
         }
@@ -572,16 +591,23 @@ public final class StandIns {
             double vz = svz * 1.5;
             int steps = Math.max(1, (int) Math.ceil(Math.sqrt(vx * vx + vz * vz)));
             Long2DoubleOpenHashMap want = new Long2DoubleOpenHashMap();
+            int lastX = 0;
+            int lastZ = 0;
             for (int s = 0; s <= steps; s++) {
                 int px = c.x + (int) Math.round(vx * s / steps);
                 int pz = c.z + (int) Math.round(vz * s / steps);
                 for (int x = px - pr; x <= px + pr; x++) {
                     for (int z = pz - pr; z <= pz + pr; z++) {
+                        if (s > 0 && Math.abs(x - lastX) <= pr && Math.abs(z - lastZ) <= pr) {
+                            continue; // the step before had it
+                        }
                         double dx = x - c.x;
                         double dz = z - c.z;
                         want.put(ChunkPos.asLong(x, z), dx * dx + dz * dz);
                     }
                 }
+                lastX = px;
+                lastZ = pz;
             }
             // the critical path reaches further ahead than the rest: those come first in the list (score below 0)
             double sp = Math.sqrt(svx * svx + svz * svz);
@@ -656,7 +682,7 @@ public final class StandIns {
         for (StandInStore s : STORES.values()) {
             LongOpenHashSet w = wanted.get(s);
             s.lastWanted = w != null ? w : new LongOpenHashSet();
-            prefetchWithdrawn += s.retain(w != null ? w : it.unimi.dsi.fastutil.longs.LongSets.EMPTY_SET,
+            prefetchWithdrawn += s.retain(key -> (w != null && w.contains(key)) || (ships != null && ships.wantsTerrain(s.level, key)),
                     key -> inZone(s.level, ChunkPos.getX(key), ChunkPos.getZ(key)));
         }
     }
@@ -671,13 +697,13 @@ public final class StandIns {
                 return false;
             }
             ChunkHolder h = map.visibleChunkMap.get(key);
-            return h != null && h.getChunkIfPresent(ChunkStatus.FULL) instanceof LevelChunk;
+            return h != null && full(h) instanceof LevelChunk;
         }
         // in memory below FULL: newer than the disk may be, and needs no read
         return useReal(map, key) || (!store.contains(key) && fromLive(level, store, key) != null);
     }
 
-    /** Radius 2 around active players, plus the chunks under Sable ships in a zone. */
+    /** Radius 2 around active players, plus the chunks under ships in a zone. */
     private static void lift() {
         if (activePlayers.isEmpty() && !anyLifted) {
             return;
@@ -688,19 +714,24 @@ public final class StandIns {
         for (int i = 0; i < activePlayers.size(); i++) {
             ServerPlayer p = activePlayers.get(i);
             LongOpenHashSet set = targets.computeIfAbsent(p.serverLevel(), k -> new LongOpenHashSet());
-            ChunkPos c = p.chunkPosition();
-            for (int x = c.x - 2; x <= c.x + 2; x++) {
-                for (int z = c.z - 2; z <= c.z + 2; z++) {
-                    set.add(ChunkPos.asLong(x, z));
+            around(set, p.chunkPosition(), 2);
+            if (p.isPassenger()) { // its position follows the vehicle's only once per tick
+                around(set, p.getRootVehicle().chunkPosition(), 2);
+            }
+        }
+        for (Lifter l : LIFTERS.values()) { // a vehicle that got onto stand-ins before its rider counts as active
+            for (ServerPlayer p : l.isEmpty() ? List.<ServerPlayer>of() : l.level.players()) {
+                if (p.isPassenger() && l.contains(p.getRootVehicle().chunkPosition().toLong()) && !activePlayers.contains(p)) {
+                    around(targets.computeIfAbsent(l.level, k -> new LongOpenHashSet()), p.getRootVehicle().chunkPosition(), 1);
                 }
             }
         }
-        if (sable) {
+        if (ships != null) {
             for (Map.Entry<ServerLevel, LongOpenHashSet> e : targets.entrySet()) {
                 try {
-                    SableBridge.addShipChunks(e.getKey(), e.getValue());
+                    ships.addShipChunks(e.getKey(), e.getValue());
                 } catch (Throwable t) {
-                    logOnce("reading Sable ships failed", t);
+                    logOnce("reading the ships failed", t);
                 }
             }
         }
@@ -726,6 +757,70 @@ public final class StandIns {
         anyLifted = any;
     }
 
+    private static void around(LongOpenHashSet set, ChunkPos c, int r) {
+        for (int x = c.x - r; x <= c.x + r; x++) {
+            for (int z = c.z - r; z <= c.z + r; z++) {
+                set.add(ChunkPos.asLong(x, z));
+            }
+        }
+    }
+
+    /**
+     * The server is about to move the vehicle a player steers to x, z. In a chunk that only has a stand-in the entity manager
+     * would hide it, and the client would lose it while the player still sits in it on the server (players themselves are
+     * never hidden). So the chunks on the way are lifted first: {@link #lift} runs once per tick and goes by the
+     * position the player had then, and after a pause of the server many moves come in one tick.
+     */
+    public static void beforeVehicleMove(ServerPlayer player, double x, double z) {
+        if (zoneCount == 0 && startCount == 0) {
+            return;
+        }
+        try {
+            ServerLevel level = player.serverLevel();
+            ChunkPos from = player.getRootVehicle().chunkPosition();
+            int tx = SectionPos.blockToSectionCoord(x);
+            int tz = SectionPos.blockToSectionCoord(z);
+            if (!activePlayers.contains(player) && !inZone(level, tx, tz) && !(startCount > 0 && onStartPath(level, tx, tz))) {
+                return;
+            }
+            if (Math.abs(tx - from.x) > 16 || Math.abs(tz - from.z) > 16) {
+                from = new ChunkPos(tx, tz); // moved by something else
+            }
+            Lifter l = LIFTERS.computeIfAbsent(level.getChunkSource().chunkMap, k -> new Lifter(level));
+            anyLifted = true;
+            for (int cx = Math.min(from.x, tx) - 1; cx <= Math.max(from.x, tx) + 1; cx++) {
+                for (int cz = Math.min(from.z, tz) - 1; cz <= Math.max(from.z, tz) + 1; cz++) {
+                    l.add(ChunkPos.asLong(cx, cz));
+                }
+            }
+        } catch (Throwable t) {
+            logOnce("keeping a vehicle visible failed", t);
+        }
+    }
+
+    /** The server has moved the vehicle: its riders follow at once, as chunk loading goes by the position of the player. */
+    public static void afterVehicleMove(ServerPlayer player) {
+        if (!anyLifted) {
+            return;
+        }
+        try {
+            Lifter l = LIFTERS.get(player.serverLevel().getChunkSource().chunkMap);
+            Entity v = player.getRootVehicle();
+            if (l != null && l.contains(v.chunkPosition().toLong())) {
+                seat(v);
+            }
+        } catch (Throwable t) {
+            logOnce("moving the riders of a vehicle failed", t);
+        }
+    }
+
+    private static void seat(Entity vehicle) {
+        for (Entity rider : vehicle.getPassengers()) {
+            vehicle.positionRider(rider);
+            seat(rider);
+        }
+    }
+
     private static void swap() {
         for (StandInStore s : STORES.values()) {
             if (!s.airPending.isEmpty()) {
@@ -738,14 +833,14 @@ public final class StandIns {
             LongOpenHashSet preview = new LongOpenHashSet(s.pendingSwapsPreview);
             s.pendingSwaps.clear();
             s.pendingSwapsPreview.clear();
-            if (sable) {
-                sectionsSwapped += SableBridge.swapSections(s.level, keys, preview);
+            if (ships != null) {
+                sectionsSwapped += ships.swapSections(s.level, keys, preview);
             }
         }
     }
 
     /**
-     * Chunks Sable got air for: as soon as the stand-in is made, the sections next to them are redone (as when the real
+     * Chunks the physics of a ship mod got air for: as soon as the stand-in is made, the sections next to them are redone (as when the real
      * chunk loads), so the physics sees the stand-in terrain and not air until the real chunk comes. One whose build went
      * away is asked for again.
      */
@@ -819,8 +914,8 @@ public final class StandIns {
             ServerLevel level = (ServerLevel) cache.getLevel();
             if (status != ChunkStatus.FULL) {
                 // a lower status (e.g. structure lookups): the saved full chunk with its structure data will do
-                ChunkHolder h = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(ChunkPos.asLong(x, z));
-                if (h != null && h.getChunkIfPresentUnchecked(status) != null) {
+                ChunkHolder h = level.getChunkSource().chunkMap.visibleChunkMap.get(ChunkPos.asLong(x, z));
+                if (h != null && present(h, status) != null) {
                     return null;
                 }
                 SyncStats.site = SyncStats.SITE_LOWER;
@@ -863,11 +958,11 @@ public final class StandIns {
                     }
                 }
                 if ((physicsReadDepth > 0 || replayDepth > 0) && physicsReadsHandled(level)) {
-                    // Sable's physics reads blocks next to a changed block or a section it adds. At the rim of the loaded
+                    // a ship mod's physics reads blocks next to a changed block or a section it adds. At the rim of the loaded
                     // area that is a chunk to generate, whose arrival changes blocks next to the following one, and so
                     // on: it gets a stand-in instead, wherever it is. Only one that is made already: far from every
                     // player it is not worth building on the server thread. Until it is made (in the background), air,
-                    // counted as preview terrain (Sable's sections next to it are redone once the stand-in is made, and
+                    // counted as preview terrain (the physics sections next to it are redone once the stand-in is made, and
                     // again when the real chunk loads).
                     LevelChunk c = readyStandIn(level, x, z);
                     if (c == null) {
@@ -902,7 +997,7 @@ public final class StandIns {
             if (inReplayScope() || !inOuterZone(level, x, z) || !physicsReadsHandled(level)) {
                 return null;
             }
-            ChunkHolder h = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(ChunkPos.asLong(x, z));
+            ChunkHolder h = level.getChunkSource().chunkMap.visibleChunkMap.get(ChunkPos.asLong(x, z));
             if (h == null || h.getTicketLevel() > ChunkLevel.byStatus(ChunkStatus.FULL)) {
                 return null; // vanilla does not wait then: there is no chunk
             }
@@ -925,8 +1020,8 @@ public final class StandIns {
             if (server == null || !server.isSameThread() || !(inZone(level, x, z) || inOuterZone(level, x, z)) || !physicsReadsHandled(level)) {
                 return null;
             }
-            ChunkHolder h = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(ChunkPos.asLong(x, z));
-            if (h == null || h.getChunkIfPresentUnchecked(ChunkStatus.BIOMES) != null) {
+            ChunkHolder h = level.getChunkSource().chunkMap.visibleChunkMap.get(ChunkPos.asLong(x, z));
+            if (h == null || present(h, ChunkStatus.BIOMES) != null) {
                 return null; // vanilla does not wait then
             }
             LevelChunk c = readyStandIn(level, x, z);
@@ -950,7 +1045,7 @@ public final class StandIns {
     @Nullable
     private static LevelChunk exactOrDefer(ServerLevel level, int x, int z) {
         long key = ChunkPos.asLong(x, z);
-        if (useReal(level.getChunkSource().chunkMap, key) || (sable && SableBridge.inPlot(level, x, z))) {
+        if (useReal(level.getChunkSource().chunkMap, key) || (ships != null && ships.inPlot(level, x, z))) {
             return null;
         }
         StandInStore s = store(level);
@@ -1009,7 +1104,7 @@ public final class StandIns {
 
     private static boolean exactNow(ServerLevel level, int x, int z) {
         long key = ChunkPos.asLong(x, z);
-        if (useReal(level.getChunkSource().chunkMap, key) || (sable && SableBridge.inPlot(level, x, z))) {
+        if (useReal(level.getChunkSource().chunkMap, key) || (ships != null && ships.inPlot(level, x, z))) {
             return true;
         }
         if (EXACT_SEEN.containsKey(key)) {
@@ -1035,7 +1130,7 @@ public final class StandIns {
         }
     }
 
-    /** A replay scope is open and this is not one of Sable's physics reads (which only collide, never change blocks). */
+    /** A replay scope is open and this is not one of a ship mod's physics reads (which only collide, never change blocks). */
     static boolean inReplayScope() {
         return replayDepth > 0 && physicsReadDepth == 0 && server != null && server.isSameThread();
     }
@@ -1091,7 +1186,7 @@ public final class StandIns {
         return startCount > 0;
     }
 
-    /** True if the hooks must look closer: a zone exists, Sable's physics is reading blocks, or a replay scope is open. */
+    /** True if the hooks must look closer: a zone exists, a ship mod's physics is reading blocks, or a replay scope is open. */
     public static boolean hookNeeded() {
         return ACTIVE || startCount > 0 || physicsReadDepth > 0 || replayDepth > 0;
     }
@@ -1113,7 +1208,7 @@ public final class StandIns {
         return onCollision(level, x, z) instanceof ChunkAccess c ? c : null;
     }
 
-    /** Start of a Sable physics call that reads blocks (any thread; only the server thread counts). */
+    /** Start of a ship mod's physics call that reads blocks (any thread; only the server thread counts). */
     public static void enterPhysicsRead() {
         MinecraftServer srv = server;
         if (srv != null && srv.isSameThread()) {
@@ -1121,7 +1216,7 @@ public final class StandIns {
         }
     }
 
-    /** End of a Sable physics call that reads blocks. */
+    /** End of a ship mod's physics call that reads blocks. */
     public static void exitPhysicsRead() {
         MinecraftServer srv = server;
         if (srv != null && srv.isSameThread() && physicsReadDepth > 0) {
@@ -1178,7 +1273,7 @@ public final class StandIns {
                 // from disk then); else the update is put off
                 exactOrDefer(sl, x, z);
             }
-            if (!(inZone(sl, x, z) || (startCount > 0 && onStartPath(sl, x, z))) || (sable && SableBridge.inPlot(sl, x, z))) {
+            if (!(inZone(sl, x, z) || (startCount > 0 && onStartPath(sl, x, z))) || (ships != null && ships.inPlot(sl, x, z))) {
                 return;
             }
             ServerChunkCache cache = sl.getChunkSource();
@@ -1192,6 +1287,7 @@ public final class StandIns {
             setBlockWaits++;
             setBlockNanos += ns;
             setBlockMaxNanos = Math.max(setBlockMaxNanos, ns);
+            SyncStats.waitedForReal(x, z, ns);
         } catch (ReplayDefer d) {
             throw d;
         } catch (Throwable t) {
@@ -1204,8 +1300,15 @@ public final class StandIns {
      * the scopes that are open here. With a foreign chunk system they must not see them: a ReplayDefer thrown inside such a
      * task would make it take that chunk for broken.
      */
-    private static CompletableFuture<ChunkResult<ChunkAccess>> waitForReal(ServerChunkCache cache, int x, int z) {
+    private static CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>> waitForReal(ServerChunkCache cache, int x, int z) {
         if (!Features.foreignChunkSystem()) {
+            // 1.20.1: asked for a FULL chunk at once, vanilla does not know yet that its neighbours are saved ones too, takes them for
+            // chunks to generate and reads all 17x17 chunks around it (0.4 to 1.3 s). With the 3x3 read first it only needs those.
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    cache.getChunkFuture(x + dx, z + dz, ChunkStatus.EMPTY, true);
+                }
+            }
             return cache.getChunkFuture(x, z, ChunkStatus.FULL, true);
         }
         int replay = replayDepth;
@@ -1227,18 +1330,19 @@ public final class StandIns {
             return null;
         }
         try {
-            // loaded, or being loaded right now (NeoForge hands that out): no wait
+            // loaded, or being loaded right now (Forge hands that out): no wait
             LevelChunk now = level.getChunkSource().getChunkNow(pos.x, pos.z);
             if (now != null && !(now instanceof StandInChunk)) {
                 return now;
             }
             long t0 = System.nanoTime();
             // Does not go through getChunk, so no stand-in is handed out here.
-            ChunkAccess c = waitForReal(level.getChunkSource(), pos.x, pos.z).join().orElse(null);
+            ChunkAccess c = waitForReal(level.getChunkSource(), pos.x, pos.z).join().left().orElse(null);
             long ns = System.nanoTime() - t0;
             setBlockWaits++;
             setBlockNanos += ns;
             setBlockMaxNanos = Math.max(setBlockMaxNanos, ns);
+            SyncStats.waitedForReal(pos.x, pos.z, ns);
             return c instanceof LevelChunk lc && !(lc instanceof StandInChunk) ? lc : null;
         } catch (Throwable t) {
             logOnce("loading the real chunk for a block change failed", t);
@@ -1304,7 +1408,7 @@ public final class StandIns {
     }
 
     /**
-     * A structure turned up in a chunk whose preview may be a stand-in already: it is made again. Where Sable has seen the
+     * A structure turned up in a chunk whose preview may be a stand-in already: it is made again. Where the physics has seen the
      * old one its sections are redone after that. Server thread.
      */
     public static void onPreviewChange(ServerLevel level, long key) {
@@ -1313,7 +1417,7 @@ public final class StandIns {
             return;
         }
         s.invalidate(key);
-        if (sable && s.handedOut.contains(key) && inOuterZone(level, ChunkPos.getX(key), ChunkPos.getZ(key))) {
+        if (ships != null && s.handedOut.contains(key) && inOuterZone(level, ChunkPos.getX(key), ChunkPos.getZ(key))) {
             s.airPending.add(key);
         }
     }
@@ -1345,7 +1449,7 @@ public final class StandIns {
         int z = pos.getZ() >> 4;
         return (inOuterZone(level, x, z) || (startCount > 0 && onStartPath(level, x, z)) || (replayDepth > 0 && physicsReadsHandled(level)))
                 && !useReal(level.getChunkSource().chunkMap, ChunkPos.asLong(x, z))
-                && !(sable && SableBridge.inPlot(level, x, z));
+                && !(ships != null && ships.inPlot(level, x, z));
     }
 
     /**
@@ -1491,6 +1595,9 @@ public final class StandIns {
         if (l != null) {
             l.releaseAll();
         }
+        if (ships != null) {
+            ships.forgetLevel(level);
+        }
     }
 
     // ---------------------------------------------------------------- internals
@@ -1501,7 +1608,7 @@ public final class StandIns {
      */
     @Nullable
     private static LevelChunk airStandIn(ServerLevel level, int x, int z) {
-        if (sable && SableBridge.inPlot(level, x, z)) {
+        if (ships != null && ships.inPlot(level, x, z)) {
             return null;
         }
         long key = ChunkPos.asLong(x, z);
@@ -1523,7 +1630,7 @@ public final class StandIns {
         }
         StandInChunk c = s.airChunks.get(key);
         if (c == null) {
-            // one per chunk and tick: Sable reads block by block
+            // one per chunk and tick: physics read block by block
             c = new StandInChunk(level, new ChunkPos(key), s.air(), false, null);
             s.airChunks.put(key, c);
         }
@@ -1538,7 +1645,7 @@ public final class StandIns {
     /** A stand-in that is already made (no building, no disk read), or null. */
     @Nullable
     private static LevelChunk readyStandIn(ServerLevel level, int x, int z) {
-        if (sable && SableBridge.inPlot(level, x, z)) {
+        if (ships != null && ships.inPlot(level, x, z)) {
             return null;
         }
         long key = ChunkPos.asLong(x, z);
@@ -1592,14 +1699,14 @@ public final class StandIns {
     @Nullable
     private static LevelChunk inMemory(ServerLevel level, long key) {
         ChunkMap map = level.getChunkSource().chunkMap;
-        ChunkHolder h = map.getVisibleChunkIfPresent(key);
+        ChunkHolder h = map.visibleChunkMap.get(key);
         if (h == null) {
             h = map.pendingUnloads.get(key);
         }
         if (h == null) {
             return null;
         }
-        ChunkAccess latest = h.getLatestChunk();
+        ChunkAccess latest = latest(h);
         LevelChunk chunk;
         if (latest instanceof ImposterProtoChunk imposter) {
             chunk = imposter.getWrapped();
@@ -1625,7 +1732,7 @@ public final class StandIns {
         } else {
             handedDisk++;
         }
-        if (sable) {
+        if (ships != null) {
             if (s.handedOut.size() > 100_000) {
                 // forgotten, but not before their sections are swapped
                 s.pendingSwaps.addAll(s.handedOut);
@@ -1642,7 +1749,7 @@ public final class StandIns {
 
     @Nullable
     private static LevelChunk standIn(ServerLevel level, int x, int z) {
-        if (sable && SableBridge.inPlot(level, x, z)) {
+        if (ships != null && ships.inPlot(level, x, z)) {
             return null;
         }
         long key = ChunkPos.asLong(x, z);
@@ -1662,13 +1769,13 @@ public final class StandIns {
     }
 
     /**
-     * True if the real chunk can be had without waiting for a load: it is loaded, or it is being loaded right now (NeoForge
-     * hands it out then). A chunk waiting to be unloaded is not: vanilla may have to load it again, and its stand-in is
+     * True if the real chunk can be had without waiting for a load: it is loaded, or it is being loaded right now (Forge
+     * hands it out then, from getChunkNow). A chunk waiting to be unloaded is not: vanilla may have to load it again, and its stand-in is
      * made from what it holds in memory (fromLive).
      */
     static boolean useReal(ChunkMap map, long key) {
-        ChunkHolder h = map.getVisibleChunkIfPresent(key);
-        return h != null && (h.currentlyLoading != null || h.getChunkIfPresent(ChunkStatus.FULL) instanceof LevelChunk);
+        ChunkHolder h = map.visibleChunkMap.get(key);
+        return h != null && (h.currentlyLoading != null || full(h) instanceof LevelChunk);
     }
 
     /**
@@ -1677,16 +1784,50 @@ public final class StandIns {
      * generation of a neighbour) does not count: a fast player outruns its generation there. Server thread.
      */
     public static boolean vanillaUnderway(ServerLevel level, long key) {
-        ChunkHolder h = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(key);
-        ChunkStatus st = h == null ? null : h.getLatestStatus();
+        ChunkHolder h = level.getChunkSource().chunkMap.visibleChunkMap.get(key);
+        ChunkStatus st = h == null ? null : latestStatus(h);
         return st != null && st.isOrAfter(ChunkStatus.FEATURES);
     }
 
     /** Diagnostics: the latest generation status vanilla has for the chunk, or null. */
     @Nullable
     public static ChunkStatus vanillaStatus(ServerLevel level, long key) {
-        ChunkHolder h = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(key);
-        return h == null ? null : h.getLatestStatus();
+        ChunkHolder h = level.getChunkSource().chunkMap.visibleChunkMap.get(key);
+        return h == null ? null : latestStatus(h);
+    }
+
+    // ---- 1.20.1: what a holder has is in its futures, one per status
+
+    /** The FULL chunk of a holder whose ticket level still allows it, if it is there now. */
+    @Nullable
+    private static ChunkAccess full(ChunkHolder h) {
+        return ChunkLevel.generationStatus(h.getTicketLevel()).isOrAfter(ChunkStatus.FULL) ? present(h, ChunkStatus.FULL) : null;
+    }
+
+    /** The chunk of a holder at a status, whatever its ticket level is now, or null (also where its generation failed). */
+    @Nullable
+    private static ChunkAccess present(ChunkHolder h, ChunkStatus status) {
+        CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>> f = h.getFutureIfPresentUnchecked(status);
+        return f.isCompletedExceptionally() ? null : f.getNow(ChunkHolder.UNLOADED_CHUNK).left().orElse(null);
+    }
+
+    /** The highest status a holder has a chunk for, or null. */
+    @Nullable
+    private static ChunkStatus latestStatus(ChunkHolder h) {
+        for (ChunkStatus s = ChunkStatus.FULL; ; s = s.getParent()) {
+            if (present(h, s) != null) {
+                return s;
+            }
+            if (s == ChunkStatus.EMPTY) {
+                return null;
+            }
+        }
+    }
+
+    @Nullable
+    private static ChunkAccess latest(ChunkHolder h) {
+        ChunkStatus s = latestStatus(h);
+        return s == null ? null : present(h, s);
     }
 
     static boolean realLoaded(ServerLevel level, long key) {
@@ -1694,8 +1835,8 @@ public final class StandIns {
     }
 
     private static boolean realLoaded(ChunkMap map, long key) {
-        ChunkHolder h = map.getVisibleChunkIfPresent(key);
-        return h != null && h.getChunkIfPresent(ChunkStatus.FULL) instanceof LevelChunk;
+        ChunkHolder h = map.visibleChunkMap.get(key);
+        return h != null && full(h) instanceof LevelChunk;
     }
 
     /**
@@ -1714,7 +1855,7 @@ public final class StandIns {
             return r;
         }
         r = reader.get();
-        if (!s.contains(key) && !useReal(level.getChunkSource().chunkMap, key) && !(sable && SableBridge.inPlot(level, pos.x, pos.z))
+        if (!s.contains(key) && !useReal(level.getChunkSource().chunkMap, key) && !(ships != null && ships.inPlot(level, pos.x, pos.z))
                 && fromLive(level, s, key) == null) {
             int d = zoneDistance(level, pos.x, pos.z);
             if (s.prefetch(key, BuildPool.CLASS_STAND_IN, (double) d * d, Config.STAND_IN_CACHE_CHUNKS.get(), r)) {
@@ -1820,9 +1961,9 @@ public final class StandIns {
             cached += s.size();
         }
         int[] q = pool == null ? new int[BuildPool.CLASSES] : pool.queuedByClass();
-        lines.add(String.format("stand-in %s: zones=%d handed out disk=%d preview=%d, cached=%d, built ahead=%d (withdrawn unstarted %d), queue critical=%d near=%d stand-in=%d visual=%d, lifted chunks=%d, physics sections swapped=%d, stand-ins outside zones (physics, post-processing, deferred updates)=%d, post-processing runs=%d, stale unload tasks dropped=%d, unload tasks of never-saved holders not queued=%d, structure lookups answered from part-way saved chunks=%d, replayed updates put off for an inexact chunk=%d, stopped part way=%d (post-processing %d, its fluids %d, its shapes %d, replayed %d; farthest %d chunks away), queued neighbour updates put off=%d, preview reads in replay scopes=%d",
+        lines.add(String.format("stand-in %s: zones=%d handed out disk=%d preview=%d, cached=%d, built ahead=%d (withdrawn unstarted %d), queue critical=%d near=%d stand-in=%d visual=%d, lifted chunks=%d, physics sections swapped=%d, stand-ins outside zones (physics, post-processing, deferred updates)=%d, post-processing runs=%d, structure lookups answered from part-way saved chunks=%d, replayed updates put off for an inexact chunk=%d, stopped part way=%d (post-processing %d, its fluids %d, its shapes %d, replayed %d; farthest %d chunks away), queued neighbour updates put off=%d, preview reads in replay scopes=%d",
                 Features.standIn() ? "on" : "off", zoneCount, handedDisk, handedPreview, cached, prefetchRequests, prefetchWithdrawn,
-                q[BuildPool.CLASS_CRITICAL], q[BuildPool.CLASS_NEAR], q[BuildPool.CLASS_STAND_IN], q[BuildPool.CLASS_VISUAL], lifted, sectionsSwapped, physicsReads, postProcessScopes, staleUnloads, neverReadyUnloads, protoStructureAnswers, inexactDeferrals, partWayStops, PART_WAY_AT[0], PART_WAY_AT[1], PART_WAY_AT[2], PART_WAY_AT[3], partWayFarthest, queuedPutOff, previewReadsInScope));
+                q[BuildPool.CLASS_CRITICAL], q[BuildPool.CLASS_NEAR], q[BuildPool.CLASS_STAND_IN], q[BuildPool.CLASS_VISUAL], lifted, sectionsSwapped, physicsReads, postProcessScopes, protoStructureAnswers, inexactDeferrals, partWayStops, PART_WAY_AT[0], PART_WAY_AT[1], PART_WAY_AT[2], PART_WAY_AT[3], partWayFarthest, queuedPutOff, previewReadsInScope));
         long deferred = 0;
         long replayed = 0;
         long droppedDeferred = 0;
@@ -1835,6 +1976,9 @@ public final class StandIns {
         lines.add(String.format("built on the server thread %d (total %.1f ms, max %.1f ms), setBlock waited for the real chunk %d (total %.1f ms, max %.1f ms), exact checks not ready (put off) %d, physics reads outside zones answered with air %d (chunks %d, redone once the stand-in was made %d, waiting %d), stand-ins handed out to starting players %d, biome lookups answered from stand-ins %d",
                 syncBuilds, syncNanos / 1e6, syncMaxNanos / 1e6, setBlockWaits, setBlockNanos / 1e6, setBlockMaxNanos / 1e6, exactNotReady, physicsAir,
                 airChunksSeen, airSwappedReady, airWaiting(), startHandouts, biomeAnswers));
+        if (ships != null && ships.statusLine() != null) {
+            lines.add(ships.statusLine());
+        }
         lines.addAll(SyncStats.lines());
         if (Features.foreignChunkSystem()) {
             lines.add(String.format("saved chunks read from the region files %d, through the chunk system %d", RegionReads.DIRECT.get(), RegionReads.PASSED_ON.get()));

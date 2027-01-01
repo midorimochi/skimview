@@ -9,11 +9,10 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 /** Leaves out the mixins that cannot work next to the installed mods, and hands the finished classes to {@link Features}. */
 public final class SkimViewMixinPlugin implements IMixinConfigPlugin {
     /**
-     * Left out where another mod replaces the chunk system: the load radius (which chunks load is that mod's business) and
-     * the fixes of vanilla's unload tasks (there are none then). The stand-in hooks only need what such a mod keeps: getChunk
+     * Left out where another mod replaces the chunk system: the load radius (which chunks load is that mod's business). The stand-in hooks only need what such a mod keeps: getChunk
      * waits at the same place, a holder tells whether its chunk is FULL, and status changes and chunk events are sent.
      */
-    private static final Set<String> CHUNK_SYSTEM = Set.of("DistanceManagerMixin", "FixedPlayerDistanceChunkTrackerMixin", "ChunkMapUnloadMixin");
+    private static final Set<String> CHUNK_SYSTEM = Set.of("DistanceManagerMixin", "FixedPlayerDistanceChunkTrackerMixin");
 
     @Override
     public void onLoad(String mixinPackage) {}
@@ -30,7 +29,7 @@ public final class SkimViewMixinPlugin implements IMixinConfigPlugin {
             return false;
         }
         if (name.startsWith("Lithium")) {
-            return Features.modLoaded("lithium");
+            return Features.lithium();
         }
         if (name.startsWith("Sable")) {
             return Features.modLoaded("sable");

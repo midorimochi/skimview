@@ -29,7 +29,7 @@ public abstract class ChunkMapMixin {
         }
     }
 
-    /** While a chunk is lifted, its listeners (entity manager, Sable) see ENTITY_TICKING instead of anything lower. */
+    /** While a chunk is lifted, its listeners (the entity manager) see ENTITY_TICKING instead of anything lower. */
     @ModifyVariable(method = "onFullChunkStatusChange", at = @At("HEAD"), argsOnly = true)
     private FullChunkStatus skimview$lifted(FullChunkStatus status, @Local(argsOnly = true) ChunkPos pos) {
         return StandIns.onStatusChange((ChunkMap) (Object) this, this.level, pos, status);

@@ -78,7 +78,7 @@ final class LightCompare {
         long end = System.nanoTime() + 30_000_000_000L;
         for (int round = 0; round < 2; round++) {
             CompletableFuture<?> all = CompletableFuture.allOf(chunks.stream()
-                    .map(c -> engine.waitForPendingTasks(c.getPos().x, c.getPos().z)).toArray(CompletableFuture[]::new));
+                    .map(c -> waitForPendingTasks(engine, c.getPos())).toArray(CompletableFuture[]::new));
             while (!all.isDone() && System.nanoTime() < end) {
                 engine.tryScheduleUpdate();
                 try {
@@ -89,6 +89,11 @@ final class LightCompare {
                 }
             }
         }
+    }
+
+    /** ThreadedLevelLightEngine.waitForPendingTasks of later versions: done after what is queued for the chunk now. */
+    private static CompletableFuture<?> waitForPendingTasks(ThreadedLevelLightEngine engine, ChunkPos pos) {
+        return CompletableFuture.runAsync(() -> {}, r -> engine.addTask(pos.x, pos.z, ThreadedLevelLightEngine.TaskType.POST_UPDATE, r));
     }
 
     List<String> all() {

@@ -27,7 +27,7 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.PositionalRandomFactory;
-import net.neoforged.fml.ModList;
+import net.minecraftforge.fml.ModList;
 import net.stratrixa.skimview.SkimView;
 
 /**
@@ -42,7 +42,8 @@ import net.stratrixa.skimview.SkimView;
  */
 final class TwilightForest {
     private static final String MOD = "twilightforest";
-    private static final ResourceLocation RANDOM_NAME = ResourceLocation.withDefaultNamespace("worldgen_region_random");
+    private static final String BLANKETS = MOD + ".world.components.chunkblanketing.ChunkBlanketProcessor";
+    private static final ResourceLocation RANDOM_NAME = new ResourceLocation("worldgen_region_random");
 
     /** Off from the first failure on, until the game ends. */
     private static volatile boolean blanketsOff;
@@ -65,7 +66,7 @@ final class TwilightForest {
         MethodHandle process = null;
         if (!blanketsOff) {
             try {
-                Class<?> type = Class.forName(MOD + ".world.components.chunkblanketing.ChunkBlanketProcessor", true, loader);
+                Class<?> type = Class.forName(BLANKETS, true, loader);
                 MethodHandle biomes = lookup.findVirtual(type, "biomesForApplication", MethodType.methodType(HolderSet.class));
                 process = lookup.findVirtual(type, "processChunk", MethodType.methodType(void.class, RandomSource.class, Function.class, ChunkAccess.class));
                 process = process.asType(process.type().changeParameterType(0, Object.class));
@@ -100,10 +101,21 @@ final class TwilightForest {
         this.shapes = gather;
     }
 
-    /** Null without that mod. */
+    /**
+     * Null without that mod, and with its versions for 1.20.1 (4.3): those have a chunk generator of their own, which is not
+     * noise based, so SkimView leaves that dimension alone, and none of the hooks that this class calls.
+     */
     @Nullable
     static TwilightForest create(ServerLevel level, Set<Holder<Biome>> possibleBiomes) {
-        return ModList.get().isLoaded(MOD) ? new TwilightForest(level, possibleBiomes) : null;
+        if (!ModList.get().isLoaded(MOD)) {
+            return null;
+        }
+        try {
+            Class.forName(BLANKETS, false, TwilightForest.class.getClassLoader());
+        } catch (ClassNotFoundException | LinkageError e) {
+            return null;
+        }
+        return new TwilightForest(level, possibleBiomes);
     }
 
     @SuppressWarnings("unchecked")

@@ -160,7 +160,7 @@ public final class RegionReads {
         }
         CompoundTag tag;
         try (DataInputStream in = new DataInputStream(version.wrap(new ByteArrayInputStream(data.array(), data.position(), length)))) {
-            tag = NbtIo.read(in, NbtAccounter.unlimitedHeap());
+            tag = NbtIo.read(in, NbtAccounter.UNLIMITED);
         }
         return tag.getInt("xPos") == pos.x && tag.getInt("zPos") == pos.z ? tag : null;
     }

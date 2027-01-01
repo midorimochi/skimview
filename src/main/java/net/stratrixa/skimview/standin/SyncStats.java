@@ -15,7 +15,7 @@ import net.stratrixa.skimview.SkimView;
 public final class SyncStats {
     private SyncStats() {}
 
-    /** Where the server thread asked: in a zone (getChunk), collisions, outside the zones for Sable's physics or a replay, the check for exact contents (replay scopes), a structure lookup (lower status). */
+    /** Where the server thread asked: in a zone (getChunk), collisions, outside the zones for a ship mod's physics or a replay, the check for exact contents (replay scopes), a structure lookup (lower status). */
     public static final int SITE_ZONE = 0, SITE_COLLISION = 1, SITE_OUTSIDE = 2, SITE_EXACT = 3, SITE_LOWER = 4;
     static final String[] SITE_NAMES = {"zone", "collision", "outsideZones", "exactCheck", "lowerStatus"};
     /** The state of the build when the server thread needed it: nothing known yet (read starts now), read still running, read done and the job not started, a worker making it. */
@@ -113,6 +113,16 @@ public final class SyncStats {
         }
     }
 
+    /** The same names in the game (SRG): getChunk (4), getChunkAt, getChunkForCollisions, hasChunk, hasChunkAt. */
+    private static final java.util.Set<String> CHUNK_GETTERS = java.util.Set.of("m_7587_", "m_6522_", "m_46819_", "m_6325_", "m_46865_", "m_46745_", "m_7925_", "m_7232_", "m_46805_");
+
+    /** The server thread waited for a real chunk, to change a block in it or for a block entity. */
+    static void waitedForReal(int x, int z, long ns) {
+        if (net.stratrixa.skimview.Config.DEBUG_SYNC_BUILD_LOG.get() && ns >= 20_000_000L) {
+            SkimView.LOGGER.info(String.format(java.util.Locale.ROOT, "skimview waited %.1f ms for the real chunk [%d, %d] by %s", ns / 1e6, x, z, caller()));
+        }
+    }
+
     private static final StackWalker WALKER = StackWalker.getInstance();
 
     /** The first three frames that are not skimview, the chunk cache or the level's chunk getters. */
@@ -129,7 +139,7 @@ public final class SyncStats {
                 if (c.endsWith("ServerChunkCache") || c.endsWith(".ChunkSource")) {
                     return false;
                 }
-                return !(m.startsWith("getChunk") || m.equals("hasChunk") || m.equals("hasChunkAt"));
+                return !(m.startsWith("getChunk") || m.equals("hasChunk") || m.equals("hasChunkAt") || CHUNK_GETTERS.contains(m));
             }).limit(3).forEach(f -> {
                 if (n[0]++ > 0) {
                     sb.append('<');

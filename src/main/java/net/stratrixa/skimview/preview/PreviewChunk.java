@@ -7,12 +7,10 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.SectionPos;
-import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.LongArrayTag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -132,8 +130,8 @@ public final class PreviewChunk {
     public record Packet(ClientboundLevelChunkWithLightPacket packet, int bytes) {}
 
     /**
-     * The chunk-with-light packet: same byte layout as ClientboundLevelChunkWithLightPacket#write, decoded with the
-     * vanilla codec (which copies everything out of the buffer). Block entities are sent as type and position only (as for
+     * The chunk-with-light packet: same byte layout as ClientboundLevelChunkWithLightPacket#write, decoded with its
+     * own constructor (which copies everything out of the buffer). Block entities are sent as type and position only (as for
      * disk chunks).
      */
     public Packet packet(RegistryAccess access, boolean includeBlockEntities) {
@@ -146,7 +144,7 @@ public final class PreviewChunk {
                     s.write(blocks);
                 }
             }
-            RegistryFriendlyByteBuf out = new RegistryFriendlyByteBuf(buffers.packet.clear(), access);
+            FriendlyByteBuf out = new FriendlyByteBuf(buffers.packet.clear());
             out.writeInt(x);
             out.writeInt(z);
             // ClientboundLevelChunkPacketData#write
@@ -164,7 +162,7 @@ public final class PreviewChunk {
             for (int i = 0; i < n; i++) {
                 out.writeByte(bePackedXZ[i]);
                 out.writeShort(beY[i]);
-                ByteBufCodecs.registry(Registries.BLOCK_ENTITY_TYPE).encode(out, beTypes[i]);
+                out.writeId(BuiltInRegistries.BLOCK_ENTITY_TYPE, beTypes[i]);
                 out.writeNbt(null);
             }
             // ClientboundLightUpdatePacketData#write
@@ -175,7 +173,7 @@ public final class PreviewChunk {
             writeLight(out, skyArrays, buffers.light);
             writeLight(out, blockArrays, buffers.light);
             int bytes = out.readableBytes();
-            return new Packet(ClientboundLevelChunkWithLightPacket.STREAM_CODEC.decode(out), bytes);
+            return new Packet(new ClientboundLevelChunkWithLightPacket(out), bytes);
         } finally {
             if (buffers.sections.capacity() + buffers.packet.capacity() > MAX_KEPT) {
                 BUFFERS.remove();
@@ -183,7 +181,7 @@ public final class PreviewChunk {
         }
     }
 
-    /** As writeCollection with ClientboundLightUpdatePacketData.DATA_LAYER_STREAM_CODEC. */
+    /** As writeCollection with FriendlyByteBuf::writeByteArray. */
     private static void writeLight(FriendlyByteBuf out, List<byte[]> packed, byte[] scratch) {
         out.writeVarInt(packed.size());
         for (byte[] p : packed) {

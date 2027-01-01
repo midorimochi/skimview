@@ -41,7 +41,7 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
@@ -136,6 +136,9 @@ public final class PreviewBuilder {
     private final Set<Holder<Biome>> neverFrozen;
     /** Known together with {@link #slices}: here and there something solid is far above the ground, and a slice must reach up to it. */
     private volatile boolean landAbove;
+    /** Null until it is known. */
+    @Nullable
+    private volatile Boolean islands;
 
     private PreviewBuilder(ServerLevel level, NoiseBasedChunkGenerator gen, @Nullable PreviewStructures structures) {
         this.level = level;
@@ -239,7 +242,19 @@ public final class PreviewBuilder {
                 : twilightForest.shapes(structures.manager(pos, starts), pos);
         // hollows under a hill are not looked for by the search for the slice
         boolean useSlices = mode == Mode.PREVIEW && slices() && shapes.isEmpty();
-        if (!useSlices) {
+        // of islands the slice is all there is, with nothing above and below it
+        boolean island = !useSlices && mode == Mode.PREVIEW && shapes.isEmpty() && tall && !onlyAir && islands()
+                && (fillFluid.getFluidState().isEmpty() || seaLevel <= noiseMin);
+        if (island) {
+            useSlices = true;
+            long e0 = System.nanoTime();
+            int c = Cost.start(Cost.Part.ESTIMATE);
+            int[] range = probe(pos.getMinBlockX(), pos.getMinBlockZ(), surfaceCache, p -> islandRange(p, pos.getMinBlockX(), pos.getMinBlockZ()));
+            Cost.end(c);
+            PHASE[0].add(System.nanoTime() - e0);
+            minY = range[0];
+            top = range[1];
+        } else if (!useSlices) {
             minY = noiseMin;
             top = noiseTop;
         } else {
@@ -265,7 +280,7 @@ public final class PreviewBuilder {
                 break;
             }
             boolean up = top < noiseTop && layerHasBlock(proto, top - 1);
-            boolean down = minY > noiseMin && hasOpenColumn(proto, minY, top);
+            boolean down = minY > noiseMin && (island ? layerHasBlock(proto, minY) : hasOpenColumn(proto, minY, top));
             if (!up && !down) {
                 break;
             }
@@ -314,7 +329,7 @@ public final class PreviewBuilder {
         BlockState last = null;
         for (int i = 0; i < first; i++) {
             int y0 = levelMinY + i * 16;
-            BlockState fill = y0 < 0 ? fillDeepslate : fillStone;
+            BlockState fill = island ? Blocks.AIR.defaultBlockState() : y0 < 0 ? fillDeepslate : fillStone;
             if (ocean && y0 >= seaFloorY && y0 < seaLevel) {
                 fill = fillFluid;
             }
@@ -332,13 +347,28 @@ public final class PreviewBuilder {
             Cost.end(c);
         }
 
-        int computedMin = useSlices ? minY : noiseMin;
-        int computedTop = useSlices ? top : noiseTop;
+        int computedMin = useSlices && !island ? minY : noiseMin;
+        int computedTop = useSlices && !island ? top : noiseTop;
         Set<Holder<Biome>> set = null;
         if (forFeatures) {
             set = new java.util.HashSet<>();
             for (int i = first; i < first + count; i++) {
                 sections[i].getBiomes().getAll(set::add);
+            }
+            if (PreviewVegetation.SEED_TURNS && useSlices) {
+                // the features of the biomes in the caves count too
+                int qx = QuartPos.fromBlock(pos.getMinBlockX());
+                int qz = QuartPos.fromBlock(pos.getMinBlockZ());
+                int q0 = QuartPos.fromBlock(levelMinY);
+                int q1 = QuartPos.fromBlock(levelMinY + levelHeight);
+                // (with what the chunk has cached of the climate: in heavy terrain it costs seconds without)
+                net.minecraft.world.level.biome.Climate.Sampler climate = noiseAt[0].climate(random.router(), settings.spawnTarget());
+                // every other quart each way: a biome smaller than that is rare, and only the plants of a chunk would stand elsewhere
+                for (int n = 0; n < 16; n += (n & 3) == 2 ? 6 : 2) {
+                    for (int y = q0; y < q1; y += 2) {
+                        set.add(biomeSource.getNoiseBiome(qx + (n & 3), y, qz + (n >> 2), climate));
+                    }
+                }
             }
         }
         return new Terrain(sections, computedMin, computedTop, retries, ocean, altered,
@@ -359,7 +389,7 @@ public final class PreviewBuilder {
         }
         LevelHeightAccessor height = LevelHeightAccessor.create(levelMinY, levelHeight);
         ProtoChunk proto = new ProtoChunk(pos, UpgradeData.EMPTY, own, new ProtoChunkTicks<>(), new ProtoChunkTicks<>(), height, biomes, null);
-        proto.setPersistedStatus(ChunkStatus.BIOMES);
+        proto.setStatus(ChunkStatus.BIOMES);
         Heightmap.primeHeightmaps(proto, ChunkStatus.BIOMES.heightmapsAfter());
         Aquifer aquifer = new Aquifer() {
             private Aquifer last = noise.aquifer();
@@ -486,7 +516,9 @@ public final class PreviewBuilder {
     /**
      * Whether previews of this dimension are slices. One like the overworld is taken as it is. In any other, some places far
      * apart are looked at first: a lid or land high over the ground would be missing in a slice. If there is some at most places,
-     * the whole height is computed; if at a few, each slice looks for it ({@link #highestLand}). Some 10 ms the first time.
+     * the whole height is computed; if at a few, each slice looks for it ({@link #highestLand}). Where there are islands with
+     * nothing below them (the End) it is the whole height too: an island between the corners that are looked at would be
+     * missing, and the filler below a slice would be a floor in the void. Some 10 ms the first time.
      */
     boolean slices() {
         Boolean known = slices;
@@ -494,15 +526,31 @@ public final class PreviewBuilder {
             synchronized (this) {
                 known = slices;
                 if (known == null) {
-                    int above = landOverGround();
+                    int[] found = landOverGround();
+                    int above = found[0];
                     int places = LOOK_PLACES * LOOK_PLACES;
-                    known = above <= places / 2;
+                    known = above <= places / 2 && found[1] == 0;
+                    islands = found[1] > 0;
                     landAbove = above > 0;
                     slices = known;
                     SkimView.LOGGER.info("skimview: preview terrain for {}: {}{}", level.dimension().location(), known ? "surface slices" : "full height",
-                            above == 0 ? "" : ", as there is something solid far above the ground at " + above + " of " + places + " places");
+                            found[1] > 0 ? ", as there is no ground at " + found[1] + " of " + places + " places"
+                                    : above == 0 ? "" : ", as there is something solid far above the ground at " + above + " of " + places + " places");
                 }
             }
+        }
+        return known;
+    }
+
+    /**
+     * Islands over a void, as the End: what is called underground there is as good as the surface. Looked at once, like
+     * {@link #slices()}.
+     */
+    boolean islands() {
+        Boolean known = islands;
+        if (known == null) {
+            known = !ordinarySea && !onlyAir && !level.dimensionType().hasCeiling() && landOverGround()[1] > 0;
+            islands = known;
         }
         return known;
     }
@@ -513,9 +561,10 @@ public final class PreviewBuilder {
         return known == null ? "surface slices or full height, seen when the first is made" : known ? "surface slices" : "full height";
     }
 
-    /** At how many of the places. */
-    private int landOverGround() {
+    /** At how many of the places, and at how many there is nothing at all. */
+    private int[] landOverGround() {
         int found = 0;
+        int empty = 0;
         int ch = noise.getCellHeight();
         int noiseTop = noise.minY() + noise.height();
         int[] rows = new int[2];
@@ -533,9 +582,11 @@ public final class PreviewBuilder {
             });
             if (above) {
                 found++;
+            } else if (rows[1] < noise.minY()) {
+                empty++;
             }
         }
-        return found;
+        return new int[] {found, empty};
     }
 
     /** Looks at the density in and around a chunk. {@code look} is run again from the start if the light probe fails. */
@@ -575,7 +626,7 @@ public final class PreviewBuilder {
         int ch = noise.getCellHeight();
         int noiseMin = noise.minY();
         int noiseTop = noise.minY() + noise.height();
-        int p = probe.preliminarySurfaceLevel(px, pz);
+        int p = probe.surfaceAt(px, pz);
         int y = p != Integer.MAX_VALUE ? Math.floorDiv(p, ch) * ch : ordinarySea ? Math.floorDiv(seaLevel, ch) * ch : noiseTop;
         y = Mth.clamp(y, noiseMin, noiseTop - ch);
         int ground;
@@ -644,6 +695,45 @@ public final class PreviewBuilder {
         return new int[] {minY, top, ocean ? 1 : 0};
     }
 
+    /**
+     * [minY, top] of everything solid in a chunk of islands: where the density at 3 x 3 columns, or what it may reach between
+     * them (by as much as it differs from one to the next), is that of a block. One empty section if that is nowhere.
+     */
+    private int[] islandRange(GroundProbe probe, int bx, int bz) {
+        int noiseMin = noise.minY();
+        int noiseTop = noise.minY() + noise.height();
+        int ch = noise.getCellHeight();
+        int rows = noise.height() / ch + 1;
+        double[] d = new double[9 * rows];
+        for (int n = 0; n < 9; n++) {
+            for (int r = 0; r < rows; r++) {
+                d[n * rows + r] = probe.density(bx + n % 3 * 8, noiseMin + r * ch, bz + n / 3 * 8);
+            }
+        }
+        int lo = rows;
+        int hi = -1;
+        for (int r = 0; r < rows; r++) {
+            double most = Double.NEGATIVE_INFINITY;
+            double step = 0;
+            for (int n = 0; n < 9; n++) {
+                double v = d[n * rows + r];
+                most = Math.max(most, v);
+                step = n % 3 == 2 ? step : Math.max(step, Math.abs(v - d[(n + 1) * rows + r]));
+                step = n >= 6 ? step : Math.max(step, Math.abs(v - d[(n + 3) * rows + r]));
+            }
+            if (most + step > 0) {
+                lo = Math.min(lo, r);
+                hi = r;
+            }
+        }
+        if (hi < 0) {
+            return new int[] {noiseMin, noiseMin + 16};
+        }
+        int minY = Mth.clamp(Math.floorDiv(noiseMin + (lo - 1) * ch, 16) * 16, noiseMin, noiseTop - 16);
+        int top = Mth.clamp(Math.floorDiv(noiseMin + (hi + 1) * ch + 16, 16) * 16, minY + 16, noiseTop);
+        return new int[] {minY, top};
+    }
+
     /** The highest solid corner of all cells of the chunk, if it is higher than this. Between free corners there is nothing. */
     private int highestLand(GroundProbe probe, int bx, int bz, int known) {
         int cw = noise.getCellWidth();
@@ -704,7 +794,7 @@ public final class PreviewBuilder {
                 sections[i] = filler(Blocks.AIR.defaultBlockState(), sections[i - 1]);
             }
             proto = new ProtoChunk(slice.getPos(), UpgradeData.EMPTY, sections, new ProtoChunkTicks<>(), new ProtoChunkTicks<>(), height, biomes, null);
-            proto.setPersistedStatus(ChunkStatus.BIOMES);
+            proto.setStatus(ChunkStatus.BIOMES);
             Heightmap.primeHeightmaps(proto, ChunkStatus.BIOMES.heightmapsAfter());
         }
         for (PreviewStructures.Start s : starts) {
@@ -729,7 +819,7 @@ public final class PreviewBuilder {
         noiseAt[0] = nc;
         long p0 = System.nanoTime();
         gen.doCreateBiomes(Blender.empty(), random, noStructures, proto);
-        proto.setPersistedStatus(ChunkStatus.BIOMES);
+        proto.setStatus(ChunkStatus.BIOMES);
         long p1 = System.nanoTime();
         PHASE[1].add(p1 - p0);
         if (onlyAir) {

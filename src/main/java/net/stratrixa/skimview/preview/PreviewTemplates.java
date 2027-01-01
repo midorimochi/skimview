@@ -5,12 +5,12 @@ import java.io.FileNotFoundException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
-import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
@@ -25,8 +25,8 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 /**
  * Structure templates for previews. The game converts each template of an older version with the data fixer when it is read,
  * and for a pack of villages that took most of the time of laying them out. A preview needs only the blocks: what is in
- * the chests and the mobs are left out first, and since 1.17 the only change to blocks in templates is one name, so those
- * are not converted at all.
+ * the chests and the mobs are left out first, and since 1.17 nothing about blocks in templates has changed, so those are not
+ * converted at all.
  *
  * <p>Real generation keeps its own templates, and never gets one of these: they are read here and not by the game's
  * code, into which other mods may have put a cache that both would share.
@@ -34,8 +34,6 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 final class PreviewTemplates extends StructureTemplateManager {
     /** 1.17: older templates go through the data fixer. */
     private static final int KNOWN = 2724;
-    /** 1.20.3 renamed minecraft:grass. */
-    private static final int SHORT_GRASS = 3692;
 
     private final MinecraftServer server;
     private final ResourceManager resources;
@@ -79,23 +77,44 @@ final class PreviewTemplates extends StructureTemplateManager {
 
     private Optional<StructureTemplate> read(ResourceLocation id) {
         try {
-            if (Files.exists(createAndValidatePathToGeneratedStructure(id, ".nbt"))) {
-                return server.getStructureManager().get(id); // saved in this world with a structure block: goes before the packs
+            if (Files.exists(getPathToGeneratedStructure(id, ".nbt"))) {
+                return copyOfReal(id); // saved in this world with a structure block: goes before the packs
             }
             CompoundTag tag;
-            try (InputStream in = resources.open(ResourceLocation.fromNamespaceAndPath(id.getNamespace(), "structure/" + id.getPath() + ".nbt"))) {
-                tag = NbtIo.readCompressed(in, NbtAccounter.unlimitedHeap());
+            try (InputStream in = resources.open(new ResourceLocation(id.getNamespace(), "structures/" + id.getPath() + ".nbt"))) {
+                tag = NbtIo.readCompressed(in);
             }
             StructureTemplate t = new StructureTemplate();
             t.load(blocks, convert(tag));
-            t.palettes.replaceAll(p -> new StructureTemplate.Palette(TemplateBlocks.pack(p.blocks())));
-            return Optional.of(t);
+            return Optional.of(pack(t));
         } catch (FileNotFoundException e) {
             return Optional.empty();
         } catch (Exception e) {
             // as the game reads it, if it can
-            return server.getStructureManager().get(id);
+            return copyOfReal(id);
         }
+    }
+
+    /** What the game made of it. A copy: see {@link #pack}. */
+    private Optional<StructureTemplate> copyOfReal(ResourceLocation id) {
+        return server.getStructureManager().get(id).map(real -> {
+            StructureTemplate t = new StructureTemplate();
+            t.load(blocks, real.save(new CompoundTag()));
+            return pack(t);
+        });
+    }
+
+    /**
+     * Also gives the palettes a cache that several threads may use. (The game's own is a plain HashMap in 1.20.1, filled while
+     * a template is placed, and several workers place the same one.)
+     */
+    private static StructureTemplate pack(StructureTemplate t) {
+        t.palettes.replaceAll(p -> {
+            StructureTemplate.Palette own = new StructureTemplate.Palette(TemplateBlocks.pack(p.blocks()));
+            own.cache = new ConcurrentHashMap<>();
+            return own;
+        });
+        return t;
     }
 
     private CompoundTag convert(CompoundTag tag) {
@@ -104,23 +123,7 @@ final class PreviewTemplates extends StructureTemplateManager {
         if (version < KNOWN) {
             return DataFixTypes.STRUCTURE.updateToCurrentVersion(server.getFixerUpper(), tag, version);
         }
-        if (version < SHORT_GRASS) {
-            rename(tag.getList("palette", Tag.TAG_COMPOUND));
-            ListTag palettes = tag.getList("palettes", Tag.TAG_LIST);
-            for (int i = 0; i < palettes.size(); i++) {
-                rename(palettes.getList(i));
-            }
-        }
         return tag;
-    }
-
-    private static void rename(ListTag palette) {
-        for (int i = 0; i < palette.size(); i++) {
-            CompoundTag state = palette.getCompound(i);
-            if ("minecraft:grass".equals(state.getString("Name"))) {
-                state.putString("Name", "minecraft:short_grass");
-            }
-        }
     }
 
     /**

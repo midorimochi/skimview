@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
@@ -23,6 +24,7 @@ import net.minecraft.world.DifficultyInstance;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.flag.FeatureFlagSet;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
@@ -39,7 +41,8 @@ import net.minecraft.world.level.chunk.ChunkSource;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -59,11 +62,11 @@ import net.minecraft.world.ticks.LevelTickAccess;
  * first write, so the shared terrain is never changed; every write is remembered and becomes the chunk's
  * {@link Overlay}. One thread only.
  *
- * <p>Nothing here reaches the real chunks. What cannot be answered (the ServerLevel, a chunk's raw sections) throws,
+ * <p>Nothing here reaches the real chunks. What cannot be answered (the ServerLevel, the raw contents of a section) throws,
  * and the caller then drops that feature.
  */
 public final class FeatureRegion implements WorldGenLevel {
-    private static final ResourceLocation RANDOM_NAME = ResourceLocation.withDefaultNamespace("worldgen_region_random");
+    private static final ResourceLocation RANDOM_NAME = new ResourceLocation("worldgen_region_random");
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
     private static final BlockState VOID_AIR = Blocks.VOID_AIR.defaultBlockState();
 
@@ -475,10 +478,157 @@ public final class FeatureRegion implements WorldGenLevel {
             unsettled(inChunk(pos));
         }
 
-        /** Writing to a section directly would change the shared terrain. */
+        @Override
+        public boolean hasPrimedHeightmap(Heightmap.Types type) {
+            return true;
+        }
+
+        @Override
+        public Heightmap getOrCreateHeightmapUnprimed(Heightmap.Types type) {
+            return new LiveHeights(this, type);
+        }
+
+        /** Writing to a section directly would change the shared terrain: these pass everything on to the region. */
         @Override
         public LevelChunkSection[] getSections() {
+            if (views == null) {
+                LevelChunkSection[] v = new LevelChunkSection[b.sectionsCount];
+                for (int i = 0; i < v.length; i++) {
+                    v[i] = new SectionView(getPos().getMinBlockX(), minY + i * 16, getPos().getMinBlockZ());
+                }
+                views = v;
+            }
+            return views;
+        }
+
+        @Nullable
+        private LevelChunkSection[] views;
+    }
+
+    /** The heights of a chunk of the region, as they are when asked for. */
+    private final class LiveHeights extends Heightmap {
+        private final Types type;
+        private final int bx;
+        private final int bz;
+
+        LiveHeights(RegionChunk chunk, Types type) {
+            super(chunk, type);
+            this.type = type;
+            this.bx = chunk.getPos().getMinBlockX();
+            this.bz = chunk.getPos().getMinBlockZ();
+        }
+
+        @Override
+        public int getFirstAvailable(int x, int z) {
+            return FeatureRegion.this.getHeight(type, bx + (x & 15), bz + (z & 15));
+        }
+
+        @Override
+        public int getHighestTaken(int x, int z) {
+            return getFirstAvailable(x, z) - 1;
+        }
+
+        @Override
+        public boolean update(int x, int y, int z, BlockState state) {
+            return false;
+        }
+    }
+
+    /** A section of the region for code that goes through the sections (ores): reads and writes blocks of the region. */
+    private final class SectionView extends LevelChunkSection {
+        private final BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        private final int bx;
+        private final int by;
+        private final int bz;
+
+        SectionView(int bx, int by, int bz) {
+            super(b.biomes);
+            this.bx = bx;
+            this.by = by;
+            this.bz = bz;
+        }
+
+        @Override
+        public BlockState getBlockState(int x, int y, int z) {
+            return state(bx + x, by + y, bz + z);
+        }
+
+        @Override
+        public FluidState getFluidState(int x, int y, int z) {
+            return getBlockState(x, y, z).getFluidState();
+        }
+
+        @Override
+        public BlockState setBlockState(int x, int y, int z, BlockState state, boolean lock) {
+            BlockState old = getBlockState(x, y, z);
+            setBlock(at.set(bx + x, by + y, bz + z), state, 2);
+            return old;
+        }
+
+        @Nullable
+        private LevelChunkSection now() {
+            int i = index(bx, bz);
+            return i < 0 ? null : sections[i][(by - minY) >> 4];
+        }
+
+        @Override
+        public boolean hasOnlyAir() {
+            LevelChunkSection s = now();
+            return s == null || s.hasOnlyAir();
+        }
+
+        @Override
+        public boolean maybeHas(Predicate<BlockState> test) {
+            LevelChunkSection s = now();
+            return s == null ? test.test(AIR) : s.maybeHas(test);
+        }
+
+        @Override
+        public Holder<Biome> getNoiseBiome(int x, int y, int z) {
+            return FeatureRegion.this.getNoiseBiome(QuartPos.fromBlock(bx) + x, QuartPos.fromBlock(by) + y, QuartPos.fromBlock(bz) + z);
+        }
+
+        @Override
+        public void acquire() {}
+
+        @Override
+        public void release() {}
+
+        @Override
+        public PalettedContainer<BlockState> getStates() {
             throw new UnsupportedOperationException("no raw sections in a preview");
+        }
+    }
+
+    /** The chunks of the region; null further out. */
+    private final class RegionSource extends ChunkSource {
+        @Nullable
+        @Override
+        public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean load) {
+            return index(x << 4, z << 4) < 0 ? null : FeatureRegion.this.getChunk(x, z, status, load);
+        }
+
+        @Override
+        public void tick(BooleanSupplier hasTime, boolean tickChunks) {}
+
+        @Override
+        public String gatherStats() {
+            return "preview";
+        }
+
+        @Override
+        public int getLoadedChunksCount() {
+            return 9;
+        }
+
+        @Override
+        public LevelLightEngine getLightEngine() {
+            return level.getLightEngine();
+        }
+
+        @Override
+        public BlockGetter getLevel() {
+            return FeatureRegion.this;
         }
     }
 
@@ -486,12 +636,15 @@ public final class FeatureRegion implements WorldGenLevel {
 
     @Override
     public ServerLevel getLevel() {
+        if (LevelUse.onlyReads()) {
+            return level;
+        }
         throw new NoLevel();
     }
 
     @Override
     public ChunkSource getChunkSource() {
-        throw new UnsupportedOperationException("no chunk source in a preview");
+        return new RegionSource();
     }
 
     @Nullable
@@ -621,5 +774,5 @@ public final class FeatureRegion implements WorldGenLevel {
     public void levelEvent(@Nullable Player player, int type, BlockPos pos, int data) {}
 
     @Override
-    public void gameEvent(Holder<GameEvent> event, Vec3 pos, GameEvent.Context context) {}
+    public void gameEvent(GameEvent event, Vec3 pos, GameEvent.Context context) {}
 }

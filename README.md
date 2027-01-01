@@ -1,6 +1,6 @@
 # SkimView
 
-Keeps terrain in view while flying fast, even over ungenerated areas. A NeoForge mod for Minecraft 1.21.1.
+Keeps terrain in view while flying fast, even over ungenerated areas. A mod for Minecraft 1.20.1 on Forge (and NeoForge 47.1). The NeoForge version for 1.21.1 is on the `main` branch.
 
 **[Download on CurseForge](https://www.curseforge.com/minecraft/mc-mods/skimview)**
 
@@ -19,8 +19,9 @@ The fast-flight features start at about 20 blocks per second, so walking and non
 
 ## Requirements
 
-- Minecraft 1.21.1
-- NeoForge 21.1.x
+- Minecraft 1.20.1
+- Forge 47.1.3 or newer (47.x), or NeoForge 47.1.x
+- **Recommended for players: Embeddium** (Sodium for Forge). SkimView gets terrain to you sooner, but your game still has to draw it. Without it, drawing can fall behind when you fly very fast, so terrain shows up late even though it has already arrived. Embeddium goes on the client. The server doesn't need it.
 
 ## Installation
 
@@ -32,10 +33,10 @@ Put the jar in the `mods` folder of whichever side runs the world.
 
 ## Compatibility
 
-- **Works with:** Sodium, Lithium, ModernFix, FerriteCore, Distant Horizons, Create, Sable, Create Aeronautics, Better chunk loading, ChunkOpt, Noisium, C2ME
-- **With Distant Horizons**, terrain can disappear while you fly fast, because Distant Horizons hides nearby chunks to show its own. Set `reduceOverdrawWithFastMovement` to `false` in its config, or also install Turbo for Distant Horizons.
-- **With C2ME**, preview terrain is built a little slower, because the faster method added in 1.2.0 can't be used next to it. How many real chunks are loaded around you is also left to C2ME. Everything else works as usual.
-- **Modded dimensions:** SkimView works on its own in every dimension that uses the game's noise-based terrain generator, which most mods do. Twilight Forest and The Aether have extra support. Advent of Ascension, Deeper and Darker and Ad Astra were tested too.
+- **Tested with:** Embeddium, Canary, Radium, ModernFix, FerriteCore, Create, Valkyrien Skies 2, Eureka, Immersive Aircraft, and terrain mods such as Terralith, Tectonic, Lithosphere, Nullscape, Stellarity, Biomes O' Plenty and Oh The Biomes We've Gone
+- **Valkyrien Skies 2:** ships can fly over and land on terrain that isn't fully loaded yet. Valkyrien Skies 2 doesn't start together with Canary or Radium unless you put `mixin.ai.poi=false` into `config/canary.properties` or `config/lithium.properties`. That is so without SkimView too. Standing on the deck of a fast ship, rather than sitting, can rarely crash the server. That appears to be a bug in Valkyrien Skies 2.
+- **With Terralith and Tectonic together**, terrain takes a lot longer to compute on 1.20.1, so little preview terrain can be shown while you fly very fast. The server still stays smooth.
+- **Modded dimensions:** SkimView works on its own in every dimension that uses the game's noise-based terrain generator, which most mods do. Twilight Forest and The Aether have extra support.
 
 ## Good to know
 
@@ -62,7 +63,7 @@ Put the jar in the `mods` folder of whichever side runs the world.
 | `fastSpeed` | `1.25` | Speed that counts as fast, in chunks per second (1 = 16 blocks per second) |
 | `previewThreads` | `0` (automatic) | Threads that build preview terrain. Read when a world starts |
 
-When an update changes the options, NeoForge rewrites the file once and keeps the old one next to it as `skimview-common-1.toml.bak`. You can delete these backups.
+When an update changes the options, Forge rewrites the file once and keeps the old one next to it as `skimview-common-1.toml.bak`. You can delete these backups.
 
 `/skimview status` (permission level 2) shows what the mod is doing.
 
@@ -74,7 +75,7 @@ Requires JDK 21.
 ./gradlew build
 ```
 
-The jar is written to `dist/`. [Sable](https://github.com/ryanhcode/sable) is an optional integration. It is downloaded from its author's Maven for compiling only and is not included in the jar.
+The jar is written to `dist/`. Gradle uses a Java 17 toolchain for the mod itself.
 
 ## AI disclosure
 

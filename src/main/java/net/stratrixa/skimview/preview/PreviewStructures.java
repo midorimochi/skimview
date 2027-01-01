@@ -429,7 +429,7 @@ public final class PreviewStructures {
     @Nullable
     private Start pick(Candidates c, ChunkPos pos, Set<Holder<Biome>> biomes) {
         if (c.entries.size() == 1) {
-            return generate(infos.get(c.entries.getFirst().structure().value()), pos, biomes).start;
+            return generate(infos.get(c.entries.get(0).structure().value()), pos, biomes).start;
         }
         List<StructureSet.StructureSelectionEntry> left = new ArrayList<>(c.entries);
         WorldgenRandom r = new WorldgenRandom(new LegacyRandomSource(0L));
@@ -488,7 +488,9 @@ public final class PreviewStructures {
         if (DISABLED.containsKey(i.id)) {
             return Made.UNKNOWN;
         }
-        if (biomes.stream().noneMatch(i.structure.biomes()::contains)) {
+        // one that may stand in a cave biome (a ruined portal deep down) has to be tried: if it is there, no other of its set is
+        if (biomes.stream().noneMatch(i.structure.biomes()::contains)
+                && i.structure.biomes().stream().noneMatch(b -> b.is(net.minecraftforge.common.Tags.Biomes.IS_UNDERGROUND))) {
             return Made.NONE;
         }
         if (i.structure.getClass() == OceanMonumentStructure.class && !seaAt(pos)) {
@@ -717,7 +719,7 @@ public final class PreviewStructures {
 
     private void placeInChunk(Start s, StructureStart start, FeatureRegion region, StructureManager manager, WorldgenRandom random, ChunkPos pos, int lowest) {
         List<StructurePiece> pieces = start.getPieces();
-        BoundingBox first = pieces.getFirst().getBoundingBox();
+        BoundingBox first = pieces.get(0).getBoundingBox();
         BlockPos center = first.getCenter();
         BlockPos pivot = new BlockPos(center.getX(), first.minY(), center.getZ());
         for (StructurePiece p : pieces) {

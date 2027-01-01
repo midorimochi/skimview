@@ -1,5 +1,6 @@
 package net.stratrixa.skimview;
 
+import com.google.common.collect.MapMaker;
 import it.unimi.dsi.fastutil.doubles.DoubleArrayList;
 import it.unimi.dsi.fastutil.ints.IntArrays;
 import it.unimi.dsi.fastutil.longs.Long2ByteMap;
@@ -25,13 +26,14 @@ import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ChunkTrackingView;
+import net.minecraft.server.level.ChunkHolder;
+import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.neoforged.neoforge.common.util.FakePlayer;
+import net.minecraftforge.common.util.FakePlayer;
 import net.stratrixa.skimview.preview.PreviewTicket;
 import net.stratrixa.skimview.preview.Previews;
 import net.stratrixa.skimview.standin.StandIns;
@@ -83,6 +85,12 @@ final class ChunkFeeder {
     final EnumMap<BuildReason, Long> failed = new EnumMap<>(BuildReason.class);
     long droppedRealFirst;
     long droppedOutOfView;
+    /** Real chunks not sent because the client had exactly the same from us / sent although it had one from us. */
+    long realSame;
+    /** ... by what was different: nothing known about ours, blocks, block entities, light, block entity data without a packet. */
+    final long[] realDiffers = new long[5];
+    /** Prints of the packets made from the disk (made on the workers), until the packet is gone. By identity. */
+    private final Map<ClientboundLevelChunkWithLightPacket, ChunkPrint> prints = new MapMaker().weakKeys().makeMap();
     long readCount;
     long readNanos;
     long buildCount;
@@ -147,6 +155,8 @@ final class ChunkFeeder {
         failed.clear();
         droppedRealFirst = 0;
         droppedOutOfView = 0;
+        realSame = 0;
+        java.util.Arrays.fill(realDiffers, 0);
         readCount = readNanos = 0;
         buildCount = buildNanos = 0;
         bytesCount = bytesSum = 0;
@@ -191,8 +201,89 @@ final class ChunkFeeder {
         }
     }
 
+    /**
+     * The player came into a dimension, or is a new player object after a respawn. Vanilla has sent the loaded chunks of the
+     * new view already when the event comes (1.20.1 sends them at once), so a state made for them stays.
+     */
+    void clearStale(ServerPlayer player) {
+        PlayerState st = states.get(player.getUUID());
+        if (st != null && (st.player != player || st.dimension != player.serverLevel().dimension())) {
+            clear(st.id);
+        }
+    }
+
+    /**
+     * Vanilla is about to send a real chunk. True if the client has exactly the same chunk from us: then it is left out. What
+     * changed in the chunk since the disk copy was sent makes the prints differ. Server thread.
+     */
+    boolean clientHasSame(ServerPlayer player, ChunkPos pos, ClientboundLevelChunkWithLightPacket packet) {
+        PlayerState st = states.get(player.getUUID());
+        if (st == null || st.player != player || st.dimension != player.serverLevel().dimension()) {
+            return false;
+        }
+        long key = pos.toLong();
+        if (st.realSent.contains(key) || st.fake.get(key) != PlayerState.SENT) {
+            return false;
+        }
+        ChunkPrint ours = st.prints.get(key);
+        if (ours == null) {
+            realDiffers[0]++;
+            return false;
+        }
+        ChunkPrint real = ChunkPrint.of(packet);
+        if (!ours.sameTerrain(real)) {
+            realDiffers[!ours.blocks().equals(real.blocks()) ? 1 : ours.entities() != real.entities() ? 2 : 3]++;
+            return false;
+        }
+        if (real.entityData() && !sendEntityData(player, pos)) {
+            realDiffers[4]++;
+            return false;
+        }
+        realSame++;
+        return true;
+    }
+
+    /**
+     * The client has the chunk, but not the data of its block entities (signs, spawners, ...): sends that alone, with the
+     * packets each block entity uses when it changes.
+     *
+     * @return false if one of them has no such packet; then nothing was sent and the whole chunk has to be
+     */
+    private static boolean sendEntityData(ServerPlayer player, ChunkPos pos) {
+        LevelChunk chunk = player.serverLevel().getChunkSource().getChunkNow(pos.x, pos.z);
+        if (chunk == null) {
+            return false;
+        }
+        java.util.ArrayList<net.minecraft.network.protocol.Packet<?>> packets = new java.util.ArrayList<>();
+        for (net.minecraft.world.level.block.entity.BlockEntity e : chunk.getBlockEntities().values()) {
+            if (!e.getUpdateTag().isEmpty()) {
+                var p = e.getUpdatePacket();
+                if (p == null) {
+                    return false;
+                }
+                packets.add(p);
+            }
+        }
+        packets.forEach(player.connection::send);
+        return true;
+    }
+
+    private void rememberPrint(PlayerState st, long key, ClientboundLevelChunkWithLightPacket packet) {
+        ChunkPrint print = prints.get(packet);
+        if (print != null) {
+            st.prints.put(key, print);
+        } else {
+            st.prints.remove(key);
+        }
+    }
+
+    /** Vanilla sent the real chunk just now, or left it out (ChunkWatchEvent.Watch). */
     void onSent(ServerPlayer player, ServerLevel level, ChunkPos pos) {
         if (player instanceof FakePlayer || player.serverLevel() != level) {
+            return;
+        }
+        // Other mods send chunks far outside the view (the ships of Valkyrien Skies) and take them back without an event.
+        if (!ChunkView.of(player).contains(pos.x, pos.z)) {
             return;
         }
         PlayerState st = stateFor(player);
@@ -207,14 +298,52 @@ final class ChunkFeeder {
             return;
         }
         long key = pos.toLong();
-        // Vanilla sends no forget packet for a chunk that is still waiting in its send queue (the client never got
-        // the real one). If the client has our disk copy of it, tell it to drop that copy.
-        if (st.fake.get(key) == PlayerState.SENT && player.connection != null && player.isAlive()
-                && player.connection.chunkSender.isPending(key)) {
-            player.connection.send(new ClientboundForgetLevelChunkPacket(pos));
-        }
+        // vanilla has told the client to forget the chunk, whoever sent it
         st.realSent.remove(key);
         st.forget(key);
+    }
+
+    /**
+     * The view distance got smaller: vanilla only takes back the chunks that have a holder. The others that left the view
+     * (sent by us, or real ones unloaded since) are taken back here.
+     */
+    private void viewDistances() {
+        for (PlayerState st : states.values()) {
+            if (st.player.isRemoved() || st.player.serverLevel().dimension() != st.dimension) {
+                continue;
+            }
+            ChunkView view = ChunkView.of(st.player);
+            int before = st.viewDistance;
+            st.viewDistance = view.viewDistance();
+            if (view.viewDistance() >= before) {
+                continue;
+            }
+            it.unimi.dsi.fastutil.longs.LongOpenHashSet keys = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(st.realSent);
+            keys.addAll(st.fake.keySet());
+            keys.addAll(st.waiting.keySet());
+            for (long key : keys.toLongArray()) {
+                int x = ChunkPos.getX(key);
+                int z = ChunkPos.getZ(key);
+                if (view.contains(x, z)) {
+                    continue;
+                }
+                if (st.player.isAlive() && (st.realSent.contains(key) || st.fake.get(key) == PlayerState.SENT)) {
+                    st.player.connection.send(new ClientboundForgetLevelChunkPacket(x, z));
+                }
+                st.realSent.remove(key);
+                st.forget(key);
+            }
+        }
+    }
+
+    /**
+     * The chunk if vanilla sends it (or has sent it) to everyone who sees it, else null: 1.20.1 sends a chunk as soon as it is
+     * ticking.
+     */
+    @Nullable
+    private static LevelChunk chunkToSend(ChunkMap chunkMap, long key) {
+        ChunkHolder h = chunkMap.visibleChunkMap.get(key);
+        return h == null ? null : h.getTickingChunk();
     }
 
     // ---------------------------------------------------------------- tick
@@ -228,6 +357,7 @@ final class ChunkFeeder {
         int tick = server.getTickCount();
         long now = System.nanoTime();
         boolean behind = catchUp || (lastRunNanos != 0L && now - lastRunNanos > BEHIND_NANOS);
+        viewDistances();
         fastTravelTick(tick, behind);
         structuresFound();
         drainResults();
@@ -346,12 +476,13 @@ final class ChunkFeeder {
         long key = r.key();
         st.again.remove(key);
         ServerPlayer player = st.player;
-        if (r.packet() == null || st.fake.get(key) != PlayerState.SENT || st.realSent.contains(key) || player.connection.chunkSender.isPending(key)
-                || player.serverLevel().getChunkSource().chunkMap.getChunkToSend(key) != null
+        if (r.packet() == null || st.fake.get(key) != PlayerState.SENT || st.realSent.contains(key)
+                || chunkToSend(player.serverLevel().getChunkSource().chunkMap, key) != null
                 || player.serverLevel().getChunkSource().getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key)) != null) {
             return false;
         }
         player.connection.send(r.packet());
+        rememberPrint(st, key, r.packet());
         Previews.shownAgain++;
         return true;
     }
@@ -465,10 +596,9 @@ final class ChunkFeeder {
         ServerPlayer player = st.player;
         int x = ChunkPos.getX(key);
         int z = ChunkPos.getZ(key);
-        // Never send a disk copy when the real chunk has been sent, is queued, or is ready to be sent on the server:
+        // Never send a disk copy when the real chunk has been sent, or is ready to be sent on the server:
         // a disk copy arriving after the real chunk would replace it with older data.
-        if (st.realSent.contains(key) || player.connection.chunkSender.isPending(key)
-                || player.serverLevel().getChunkSource().chunkMap.getChunkToSend(key) != null) {
+        if (st.realSent.contains(key) || chunkToSend(player.serverLevel().getChunkSource().chunkMap, key) != null) {
             st.fake.remove(key);
             droppedRealFirst++;
             nearFail(st, key, "DROP_REAL_FIRST");
@@ -477,7 +607,7 @@ final class ChunkFeeder {
         LevelChunk loaded = r.reason() == BuildReason.PREVIEW ? player.serverLevel().getChunkSource().getChunkNow(x, z) : null;
         if (loaded != null) {
             // The real chunk loaded while the preview was built: never send the preview over it. It is not ready to be
-            // sent by vanilla yet (getChunkToSend is null, checked above), so it is sent from memory; if that cannot be
+            // sent by vanilla yet (chunkToSend is null, checked above), so it is sent from memory; if that cannot be
             // done, try again later instead of reading the disk again at once.
             if (sendFromMemory(st, player.serverLevel(), key, loaded)) {
                 return true;
@@ -487,12 +617,13 @@ final class ChunkFeeder {
             nearFail(st, key, "FAILED_PREVIEW_BUT_LOADED_lightCorrect=" + loaded.isLightCorrect());
             return false;
         }
-        if (!player.getChunkTrackingView().contains(x, z)) {
+        if (!ChunkView.of(player).contains(x, z)) {
             st.fake.remove(key);
             droppedOutOfView++;
             return false;
         }
         player.connection.send(r.packet());
+        rememberPrint(st, key, r.packet());
         st.fake.put(key, PlayerState.SENT);
         sent++;
         if (r.reason() == BuildReason.PREVIEW) {
@@ -546,12 +677,14 @@ final class ChunkFeeder {
         ServerPlayer player = st.player;
         try {
             if (chunk.getLevel() != level || chunk.getClass() != LevelChunk.class || !chunk.isLightCorrect()
-                    || st.realSent.contains(key) || player.connection.chunkSender.isPending(key)
-                    || level.getChunkSource().chunkMap.getChunkToSend(key) != null
-                    || !player.getChunkTrackingView().contains(ChunkPos.getX(key), ChunkPos.getZ(key))) {
+                    || st.realSent.contains(key)
+                    || chunkToSend(level.getChunkSource().chunkMap, key) != null
+                    || !ChunkView.of(player).contains(ChunkPos.getX(key), ChunkPos.getZ(key))) {
                 return false;
             }
-            player.connection.send(new ClientboundLevelChunkWithLightPacket(chunk, level.getLightEngine(), null, null));
+            ClientboundLevelChunkWithLightPacket packet = new ClientboundLevelChunkWithLightPacket(chunk, level.getLightEngine(), null, null);
+            player.connection.send(packet);
+            st.prints.put(key, ChunkPrint.of(packet));
             st.fake.put(key, PlayerState.SENT);
             sent++;
             sentFromMemory++;
@@ -575,10 +708,7 @@ final class ChunkFeeder {
                 if (!Dimensions.handled(level)) {
                     continue;
                 }
-                if (!(player.getChunkTrackingView() instanceof ChunkTrackingView.Positioned view)) {
-                    continue;
-                }
-                scanPlayer(stateFor(player), level, view, tick);
+                scanPlayer(stateFor(player), level, ChunkView.of(player), tick);
             } catch (Throwable t) {
                 logOnce("scanning the view of " + player.getGameProfile().getName() + " failed", t);
             }
@@ -864,12 +994,11 @@ final class ChunkFeeder {
         boolean includeBe = Config.INCLUDE_BLOCK_ENTITIES.get();
         boolean diag = Config.DEBUG_NEAR_LOG.get();
         for (PlayerState st : states.values()) {
-            if (st.capDeferred.isEmpty() || st.player.isRemoved() || st.player.serverLevel().dimension() != st.dimension
-                    || !(st.player.getChunkTrackingView() instanceof ChunkTrackingView.Positioned view)) {
+            if (st.capDeferred.isEmpty() || st.player.isRemoved() || st.player.serverLevel().dimension() != st.dimension) {
                 continue;
             }
+            ChunkView view = ChunkView.of(st.player);
             ServerLevel level = st.player.serverLevel();
-            var sender = st.player.connection.chunkSender;
             var chunkMap = level.getChunkSource().chunkMap;
             BuildContext ctx = context(level);
             int maxInFlight = 2 * Tuning.inFlight(st.speed(), view.viewDistance());
@@ -877,7 +1006,7 @@ final class ChunkFeeder {
             while (i < st.capDeferred.size() && st.inFlight < maxInFlight && StandIns.readsInFlight(level) < readCap) {
                 long key = st.capDeferred.getLong(i++);
                 if (st.fake.containsKey(key) || st.realSent.contains(key) || !view.contains(ChunkPos.getX(key), ChunkPos.getZ(key))
-                        || sender.isPending(key) || readyToSend(chunkMap, key)) {
+                        || chunkToSend(chunkMap, key) != null) {
                     continue;
                 }
                 request(st, level, ctx, key, includeBe, diag);
@@ -886,16 +1015,7 @@ final class ChunkFeeder {
         }
     }
 
-    /**
-     * Vanilla can send the chunk. For the scans, which ask for the whole view: with C2ME looking up a holder takes a lock that
-     * its low priority threads hold too, and the server thread waited for them; so only the holders in the map vanilla
-     * publishes once per tick are asked. A chunk that got ready since is noticed before anything is sent (handleResult).
-     */
-    private static boolean readyToSend(net.minecraft.server.level.ChunkMap chunkMap, long key) {
-        return (!Features.foreignChunkSystem() || chunkMap.visibleChunkMap.containsKey(key)) && chunkMap.getChunkToSend(key) != null;
-    }
-
-    private void scanPlayer(PlayerState st, ServerLevel level, ChunkTrackingView.Positioned view, int tick) {
+    private void scanPlayer(PlayerState st, ServerLevel level, ChunkView view, int tick) {
         st.capDeferred.clear();
         st.capDeferredAt = 0;
         // speed is updated every tick in fastTravelTick; fast players get chunks as soon as they come into view
@@ -917,7 +1037,6 @@ final class ChunkFeeder {
         DoubleArrayList nearScores = new DoubleArrayList();
         it.unimi.dsi.fastutil.longs.LongOpenHashSet nearEligible = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
         st.nearScans++;
-        var sender = st.player.connection.chunkSender;
         var chunkMap = level.getChunkSource().chunkMap;
         int r = vd + 1;
         for (int x = cx - r; x <= cx + r; x++) {
@@ -956,9 +1075,9 @@ final class ChunkFeeder {
                     }
                     continue;
                 }
-                if (sender.isPending(key) || readyToSend(chunkMap, key)) {
+                if (chunkToSend(chunkMap, key) != null) {
                     if (diagNear) {
-                        st.near[sender.isPending(key) ? 2 : 3]++;
+                        st.near[3]++;
                     }
                     continue;
                 }
@@ -1028,8 +1147,8 @@ final class ChunkFeeder {
 
     /** DIAG */
     private static void nearFail(PlayerState st, long key, String why) {
-        if (st.player.getChunkTrackingView() instanceof ChunkTrackingView.Positioned view
-                && Math.abs(ChunkPos.getX(key) - view.center().x) <= 4 && Math.abs(ChunkPos.getZ(key) - view.center().z) <= 4) {
+        ChunkView view = ChunkView.of(st.player);
+        if (Math.abs(ChunkPos.getX(key) - view.center().x) <= 4 && Math.abs(ChunkPos.getZ(key) - view.center().z) <= 4) {
             st.nearFail.merge(why, 1, Integer::sum);
         }
     }
@@ -1087,11 +1206,11 @@ final class ChunkFeeder {
     }
 
     private static int viewDistance(PlayerState st) {
-        return st.player.getChunkTrackingView() instanceof ChunkTrackingView.Positioned view ? view.viewDistance() : 0;
+        return ChunkView.of(st.player).viewDistance();
     }
 
     /** Focus point = view centre + speed * lookAhead, offset capped at 0.6 * view radius. */
-    private static double[] focus(PlayerState st, ChunkTrackingView.Positioned view) {
+    private static double[] focus(PlayerState st, ChunkView view) {
         double ox = st.vx * Config.LOOK_AHEAD_SECONDS.get();
         double oz = st.vz * Config.LOOK_AHEAD_SECONDS.get();
         double len = Math.sqrt(ox * ox + oz * oz);
@@ -1138,8 +1257,8 @@ final class ChunkFeeder {
         boolean near = (st.feedFast() || st.active) && StandIns.isNear(dx0, dz0, st.vx, st.vz);
         if (near) {
             score = StandIns.nearScore(dx0, dz0, server.getTickCount());
-        } else if (st.player.getChunkTrackingView() instanceof ChunkTrackingView.Positioned view) {
-            double[] f = focus(st, view);
+        } else {
+            double[] f = focus(st, ChunkView.of(st.player));
             double dx = ChunkPos.getX(key) - f[0];
             double dz = ChunkPos.getZ(key) - f[1];
             score = dx * dx + dz * dz;
@@ -1275,6 +1394,9 @@ final class ChunkFeeder {
             } else {
                 DiskChunkPacketBuilder.Result b = DiskChunkPacketBuilder.build(opt.get(), pos, ctx, includeBe);
                 long buildNs = Math.max(1, System.nanoTime() - t0);
+                if (b.packet() != null) {
+                    prints.put(b.packet(), ChunkPrint.of(b.packet()));
+                }
                 result = new Result(st, key, b.packet(), b.reason(), b.bytes(), readNs, buildNs, null);
             }
         } catch (Throwable t) {
@@ -1355,12 +1477,11 @@ final class ChunkFeeder {
 
     // ---------------------------------------------------------------- status helpers
 
-    /** Counts in view: [view, realSent, SENT, REQUESTED, neither real nor SENT, queued by vanilla (ready, not sent yet)]. */
+    /** Counts in view: [view, realSent, SENT, REQUESTED, neither real nor SENT, ready for vanilla but not sent yet]. */
     static int[] viewCounts(PlayerState st) {
         int[] c = new int[6];
-        if (!(st.player.getChunkTrackingView() instanceof ChunkTrackingView.Positioned view)) {
-            return c;
-        }
+        ChunkView view = ChunkView.of(st.player);
+        ChunkMap chunkMap = st.player.serverLevel().getChunkSource().chunkMap;
         int cx = view.center().x;
         int cz = view.center().z;
         int r = view.viewDistance() + 1;
@@ -1385,7 +1506,7 @@ final class ChunkFeeder {
                 if (!real && f != PlayerState.SENT) {
                     c[4]++;
                 }
-                if (st.player.connection != null && st.player.connection.chunkSender.isPending(key)) {
+                if (!real && chunkToSend(chunkMap, key) != null) {
                     c[5]++;
                 }
             }

@@ -35,6 +35,7 @@ public abstract class NeighborUpdatesMixin {
         }
     }
 
+    /** SimpleNeighborUpdate. */
     @WrapOperation(method = "runNext", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/level/redstone/NeighborUpdater;executeUpdate(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/core/BlockPos;Z)V"))
     private void skimview$updateOrLater(Level level, BlockState state, BlockPos pos, Block block, BlockPos from, boolean moved, Operation<Void> original) {
@@ -45,5 +46,17 @@ public abstract class NeighborUpdatesMixin {
             return;
         }
         original.call(level, state, pos, block, from, moved);
+    }
+
+    /** MultiNeighborUpdate: 1.20.1 calls the block state itself there, without executeUpdate. */
+    @WrapOperation(method = "runNext", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/level/block/state/BlockState;neighborChanged(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/core/BlockPos;Z)V"))
+    private void skimview$changedOrLater(BlockState state, Level level, BlockPos pos, Block block, BlockPos from, boolean moved, Operation<Void> original) {
+        long key = level.isClientSide ? StandIns.NO_CHUNK : StandIns.takeNeighborDefer();
+        if (key != StandIns.NO_CHUNK) {
+            StandIns.deferQueuedNeighbor(level, key, pos, block, from, moved);
+            return;
+        }
+        original.call(state, level, pos, block, from, moved);
     }
 }

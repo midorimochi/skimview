@@ -1,21 +1,20 @@
 plugins {
     id 'java-library'
-    id 'net.neoforged.moddev' version '2.0.148'
+    id 'net.neoforged.moddev.legacyforge' version '2.0.148'
 }
 
 version = mod_version
 group = mod_group_id
 
 base {
-    archivesName = mod_id
+    archivesName = "${mod_id}-forge-${minecraft_version}"
 }
 
-java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
-neoForge {
-    version = project.neo_version
+legacyForge {
+    version = "${minecraft_version}-${forge_version}"
 
-    // DistanceManager internals for the fast-travel load radius (also loaded at runtime via neoforge.mods.toml)
     accessTransformers = files('src/main/resources/META-INF/accesstransformer.cfg')
     validateAccessTransformers = true
 
@@ -24,6 +23,8 @@ neoForge {
             server()
             gameDirectory = project.file('run/server')
             programArgument '--nogui'
+            jvmArgument '-Xmx2G'
+            systemProperty 'forge.logging.console.level', 'info'
         }
     }
 
@@ -34,26 +35,35 @@ neoForge {
     }
 }
 
-repositories {
-    maven {
-        name = 'RyanHCode (Sable)'
-        url = 'https://maven.ryanhcode.dev/releases'
-        content { includeGroupByRegex 'dev\\.ryanhcode\\..*' }
-    }
+// Kept in the tree from 1.21.1 but not used here: Sable does not exist for 1.20.1, and the unload loop that
+// ChunkMapUnloadMixin prevents cannot happen in 1.20.1.
+sourceSets.main.java {
+    exclude '**/standin/SableBridge.java', '**/mixin/SableRapierPipelineMixin.java', '**/mixin/ChunkMapUnloadMixin.java'
+}
+
+mixin {
+    add sourceSets.main, "${mod_id}.refmap.json"
+    config "${mod_id}.mixins.json"
 }
 
 dependencies {
-    // Sable is optional at runtime; only standin/SableBridge touches its classes (after a ModList check)
-    compileOnly("dev.ryanhcode.sable:sable-neoforge-1.21.1:2.0.6") { transitive = false }
-    compileOnly("dev.ryanhcode.sable-companion:sable-companion-common-1.21.1:1.6.0") { transitive = false }
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+    // @WrapMethod and @WrapOperation: Forge 47 has no MixinExtras, so the jar carries it (jar-in-jar, the newest one wins)
+    compileOnly(annotationProcessor("io.github.llamalad7:mixinextras-common:${mixinextras_version}"))
+    implementation("io.github.llamalad7:mixinextras-forge:${mixinextras_version}")
+    jarJar("io.github.llamalad7:mixinextras-forge") {
+        version {
+            strictly "[${mixinextras_version},)"
+            prefer mixinextras_version
+        }
+    }
 }
 
 var generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
     var replaceProperties = [
             minecraft_version      : minecraft_version,
             minecraft_version_range: minecraft_version_range,
-            neo_version            : neo_version,
-            neo_version_range      : neo_version_range,
+            forge_version_range    : forge_version_range,
             loader_version_range   : loader_version_range,
             mod_id                 : mod_id,
             mod_name               : mod_name,
@@ -68,7 +78,7 @@ var generateModMetadata = tasks.register('generateModMetadata', ProcessResources
     into 'build/generated/sources/modMetadata'
 }
 sourceSets.main.resources.srcDir generateModMetadata
-neoForge.ideSyncTask generateModMetadata
+legacyForge.ideSyncTask generateModMetadata
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
@@ -76,11 +86,12 @@ tasks.withType(JavaCompile).configureEach {
 
 jar {
     from('LICENSE')
+    manifest.attributes(['MixinConfigs': "${mod_id}.mixins.json"])
 }
 
-// Copies the release jar to dist/.
+// Copies the release jar (names mapped back to SRG) to dist/.
 tasks.register('dist', Copy) {
-    from tasks.named('jar')
+    from tasks.named('reobfJar')
     into 'dist'
 }
 

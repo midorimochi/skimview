@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  */
 @Mixin(BlockBehaviour.BlockStateBase.class)
 public abstract class BlockStateBaseMixin {
-    @Inject(method = "handleNeighborChanged", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "neighborChanged", at = @At("HEAD"), cancellable = true)
     private void skimview$deferNeighbor(Level level, BlockPos pos, Block block, BlockPos from, boolean moved, CallbackInfo ci) {
         if (StandIns.hookNeeded() && StandIns.deferNeighbor(level, pos, block, from, moved)) {
             ci.cancel();
@@ -42,7 +42,7 @@ public abstract class BlockStateBaseMixin {
      * (StandIns.ReplayDefer) runs again when that chunk is FULL. Caught here, at the single update, so that the updates
      * around it (and the change that set it off) are not lost.
      */
-    @WrapMethod(method = "handleNeighborChanged")
+    @WrapMethod(method = "neighborChanged")
     private void skimview$neighborOrLater(Level level, BlockPos pos, Block block, BlockPos from, boolean moved, Operation<Void> original) {
         try {
             original.call(level, pos, block, from, moved);

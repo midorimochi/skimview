@@ -18,7 +18,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -48,10 +48,13 @@ final class StructureCompare {
         lines.add("  cost since the last reset: " + PreviewStructures.costs());
         ChunkPos center = new ChunkPos(cx, cz);
         byId.forEach((id, list) -> {
-            list.sort(Comparator.comparingInt(s -> s.start().getChunkPos().distanceSquared(center)));
+            list.sort(Comparator.comparingInt(s -> {
+                ChunkPos p = s.start().getChunkPos();
+                return (p.x - center.x) * (p.x - center.x) + (p.z - center.z) * (p.z - center.z);
+            }));
             lines.add("  " + id + " x" + list.size() + ": " + list.stream().limit(3).map(s -> {
                 BlockPos c = s.start().getBoundingBox().getCenter();
-                return "(" + c.getX() + " " + c.getZ() + " floor " + s.start().getPieces().getFirst().getBoundingBox().minY() + " pieces "
+                return "(" + c.getX() + " " + c.getZ() + " floor " + s.start().getPieces().get(0).getBoundingBox().minY() + " pieces "
                         + s.start().getPieces().size() + ")";
             }).collect(Collectors.joining(" ")));
         });
@@ -133,7 +136,7 @@ final class StructureCompare {
                 sum[i] += n[i];
             }
             lines.add("STRUCTURE " + e.getKey() + ": pieces " + a.size() + "/" + b.size() + ", same place " + sameBox
-                    + (sameBox == 0 ? " (preview " + a.getFirst().getBoundingBox() + ", real " + b.getFirst().getBoundingBox() + ")" : "") + "; " + text(n)
+                    + (sameBox == 0 ? " (preview " + a.get(0).getBoundingBox() + ", real " + b.get(0).getBoundingBox() + ")" : "") + "; " + text(n)
                     + "; " + ground(store.builder, prevAt, realAt, a) + "; wrong (real<-preview): "
                     + wrong.object2IntEntrySet().stream().sorted((x, y) -> y.getIntValue() - x.getIntValue()).limit(5)
                     .map(w -> w.getKey() + "=" + w.getIntValue()).collect(Collectors.joining(", ")));
@@ -215,7 +218,7 @@ final class StructureCompare {
                 || s.is(BlockTags.LEAVES) || s.is(BlockTags.OVERWORLD_CARVER_REPLACEABLES) && !s.is(BlockTags.TERRACOTTA) || s.canBeReplaced()
                 || s.is(BlockTags.FLOWERS) || s.is(Blocks.SNOW) || s.is(BlockTags.ICE) || s.is(Blocks.END_STONE) || s.is(Blocks.CHORUS_PLANT)
                 || s.is(Blocks.CHORUS_FLOWER) || s.is(Blocks.SEAGRASS) || s.is(Blocks.TALL_SEAGRASS) || s.is(Blocks.KELP) || s.is(Blocks.KELP_PLANT)
-                || s.is(Blocks.VINE) || s.is(BlockTags.SAPLINGS) || s.is(net.neoforged.neoforge.common.Tags.Blocks.ORES) || s.is(Blocks.BROWN_MUSHROOM) || s.is(Blocks.RED_MUSHROOM);
+                || s.is(Blocks.VINE) || s.is(BlockTags.SAPLINGS) || s.is(net.minecraftforge.common.Tags.Blocks.ORES) || s.is(Blocks.BROWN_MUSHROOM) || s.is(Blocks.RED_MUSHROOM);
     }
 
     /** How high the floors of the rigid pieces lie over the ground just outside them: 0 = level with it. */

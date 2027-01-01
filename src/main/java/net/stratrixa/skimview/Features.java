@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import net.neoforged.fml.loading.LoadingModList;
+import net.minecraftforge.fml.loading.LoadingModList;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodInsnNode;
@@ -22,10 +22,10 @@ public final class Features {
     /** Mods that replace the vanilla chunk system: loading, tickets and unloading are theirs. */
     private static final List<String> CHUNK_SYSTEM_MODS = List.of("c2me", "c2me_rewrites_chunk_system");
 
-    private static final String LEVEL = "net.minecraft.world.level.Level";
     private static final String CHUNK_CACHE = "net.minecraft.server.level.ServerChunkCache";
-    private static final String CHUNK_MAP = "net.minecraft.server.level.ChunkMap";
     private static final String DISTANCE = "net.minecraft.server.level.DistanceManager";
+    private static final String LEVEL = "net.minecraft.world.level.Level";
+    private static final String CHUNK_MAP = "net.minecraft.server.level.ChunkMap";
     private static final String LEVEL_CHUNK = "net.minecraft.world.level.chunk.LevelChunk";
     private static final String STATE = "net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase";
     private static final String UPDATER = "net.minecraft.world.level.redstone.CollectingNeighborUpdater";
@@ -39,14 +39,18 @@ public final class Features {
     private static volatile boolean standIns;
     private static volatile boolean endCityLock;
     private static volatile boolean structureLock;
-    /** getChunk has none of the injection points we know: look at each call from its start (a little slower). */
-    public static volatile boolean chunkHookAtHead;
-    /** The same for the check that keeps preview features away from real chunks (PreviewChunkGuardMixin). */
-    public static volatile boolean guardAtHead;
     /** ChunkOpt remembers "nothing saved at this chunk position" for all dimensions together when ChunkStorage.read finds nothing. */
     private static volatile boolean readAroundChunkStorage;
     /** Another mod's chunk system is in place (chunkSystemMod() at the first server start). */
     private static volatile boolean foreignChunkSystem;
+
+    /** getChunk has none of the injection points we know: look at each call from its start (a little slower). */
+    public static volatile boolean chunkHookAtHead;
+    /**
+     * getChunk has none of the injection points of the check that keeps preview features away from real chunks
+     * (PreviewChunkGuardMixin): look at each call from its start (a little slower).
+     */
+    public static volatile boolean guardAtHead;
 
     private Features() {}
 
@@ -55,6 +59,11 @@ public final class Features {
     public static boolean modLoaded(String id) {
         LoadingModList list = LoadingModList.get();
         return list != null && list.getModFileById(id) != null;
+    }
+
+    /** Lithium's Forge ports for 1.20.1. */
+    public static boolean lithium() {
+        return modLoaded("canary") || modLoaded("radium");
     }
 
     /** The mod that replaces the chunk system, or null. */
@@ -119,10 +128,12 @@ public final class Features {
                 {DISTANCE, "addPlayerLevel"},
                 {DISTANCE, "afterRemovePlayer"},
                 {DISTANCE + "$FixedPlayerDistanceChunkTracker", "sourceLevel"}});
+        loadRadius = missRadius.isEmpty();
         List<String> missStandIn = missing(new String[][] {
                 {LEVEL, "collisionStandIn"},
                 {LEVEL, "realBeforeSetBlock"},
                 {CHUNK_MAP, "lifted"},
+                {CHUNK_MAP, "onSave"},
                 {STATE, "deferNeighbor"},
                 {STATE, "deferShape"},
                 {STATE, "neighborOrLater"},
@@ -133,7 +144,7 @@ public final class Features {
                 {LEVEL_CHUNK, "postFluid"},
                 {LEVEL_CHUNK, "postShape"},
                 {UPDATER + "$MultiNeighborUpdate", "readOrLater"},
-                {UPDATER + "$MultiNeighborUpdate", "updateOrLater"},
+                {UPDATER + "$MultiNeighborUpdate", "changedOrLater"},
                 {UPDATER + "$SimpleNeighborUpdate", "readOrLater"},
                 {UPDATER + "$SimpleNeighborUpdate", "updateOrLater"},
                 {UPDATER + "$ShapeUpdate", "shapeOrLater"}});
@@ -146,21 +157,24 @@ public final class Features {
                 missStandIn.add("ServerChunkCache.getChunk");
             }
         }
-        guardAtHead = !called(CHUNK_CACHE, "noRealChunks") && !called(CHUNK_CACHE, "noRealChunksLithium");
-        List<String> missFixes = missing(new String[][] {
-                {CHUNK_MAP, "noStaleUnload"},
-                {CHUNK_MAP, "eachUnloadOnce"},
-                {CHUNK_MAP, "onSave"}});
+        if (lithium()) {
+            // its collisions take a chunk that is not loaded for empty space: without these hooks players fall through stand-ins
+            String[][] a = {{"com.abdelaziz.canary.common.entity.movement.ChunkAwareBlockCollisionSweeper", "sweptChunk"},
+                    {"com.abdelaziz.canary.common.entity.CanaryEntityCollisions", "supportChunk"}};
+            String[][] b = {{"me.jellysquid.mods.lithium.common.entity.movement.ChunkAwareBlockCollisionSweeper", "sweptChunk"},
+                    {"me.jellysquid.mods.lithium.common.entity.LithiumEntityCollisions", "supportChunk"}};
+            missStandIn.addAll(missing(modLoaded("canary") ? a : b));
+        }
         if (!called("net.minecraft.server.network.ServerGamePacketListenerImpl", "move")) {
             SkimView.LOGGER.warn("skimview: movement packets cannot be seen; the speed of players is taken once per server tick.");
         }
+        standIns = missStandIn.isEmpty();
+        guardAtHead = !called(CHUNK_CACHE, "noRealChunks") && !called(CHUNK_CACHE, "noRealChunksLithium");
         endCityLock = called("net.minecraft.world.level.levelgen.structure.structures.EndCityPieces", "oneAtATime");
         List<String> missStructures = missing(new String[][] {
                 {"net.minecraft.world.level.levelgen.structure.Structure", "layoutApart"},
                 {"net.minecraft.world.level.levelgen.structure.StructureStart", "placeApart"}});
         structureLock = missStructures.isEmpty();
-        loadRadius = missRadius.isEmpty();
-        standIns = missStandIn.isEmpty();
         resolved = true;
         NODES.clear();
 
@@ -182,9 +196,6 @@ public final class Features {
             if (!standIns) {
                 SkimView.LOGGER.warn("skimview: another mod changed code the stand-in chunks need (missing: {}). They are off; the server may wait for chunks.",
                         missStandIn);
-            }
-            if (!missFixes.isEmpty()) {
-                SkimView.LOGGER.info("skimview: another mod handles chunk unloading itself (not applied: {}).", missFixes);
             }
         }
         if (!endCityLock) {

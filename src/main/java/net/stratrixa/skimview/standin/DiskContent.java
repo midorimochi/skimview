@@ -19,7 +19,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.PalettedContainerRO;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.stratrixa.skimview.BuildContext;
 
@@ -119,7 +119,7 @@ final class DiskContent {
 
         Map<Heightmap.Types, long[]> heightmaps = new EnumMap<>(Heightmap.Types.class);
         CompoundTag hm = tag.getCompound("Heightmaps");
-        for (Heightmap.Types type : ChunkStatus.FULL.getChunkSaveHeightmaps()) {
+        for (Heightmap.Types type : ChunkStatus.FULL.heightmapsAfter()) {
             String key = type.getSerializationKey();
             if (hm.contains(key, Tag.TAG_LONG_ARRAY)) {
                 heightmaps.put(type, hm.getLongArray(key));
@@ -127,6 +127,7 @@ final class DiskContent {
         }
         // structures are unpacked on the server thread, like vanilla does when it loads a chunk
         return new Parsed(Kind.OK, new StandInContent(sections, heightmaps, StandInContent.Origin.DISK,
-                tag.getCompound("structures"), null, null));
+                tag.getCompound("structures"), null, null,
+                tag.contains("ForgeCaps", Tag.TAG_COMPOUND) ? tag.getCompound("ForgeCaps") : null, null));
     }
 }

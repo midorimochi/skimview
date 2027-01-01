@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -81,8 +82,8 @@ final class LightCodes {
             return 0;
         }
         try {
-            int opacity = Math.clamp(state.getLightBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO), 0, 15);
-            int light = Math.clamp(state.getLightEmission(EmptyBlockGetter.INSTANCE, BlockPos.ZERO), 0, 15);
+            int opacity = Mth.clamp(state.getLightBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO), 0, 15);
+            int light = Mth.clamp(state.getLightEmission(EmptyBlockGetter.INSTANCE, BlockPos.ZERO), 0, 15);
             int shape = opacity < 15 && state.canOcclude() && state.useShapeForLightOcclusion() ? shape(state) : 0;
             return (char) (shape << 8 | light << 4 | opacity);
         } catch (RuntimeException | LinkageError e) {

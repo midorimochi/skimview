@@ -57,7 +57,7 @@ final class SliceProbe implements GroundProbe {
     }
 
     @Override
-    public int preliminarySurfaceLevel(int x, int z) {
+    public int surfaceAt(int x, int z) {
         return PreviewNoiseChunk.surfaceLevel(initialDensity, full, surface, x, z);
     }
 

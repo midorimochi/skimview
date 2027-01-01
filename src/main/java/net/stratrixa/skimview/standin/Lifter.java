@@ -12,9 +12,9 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 
 /**
- * "Lifted" chunks of one dimension: while a chunk is in the set, the entity manager and Sable (both listen to
- * ChunkMap.onFullChunkStatusChange) see it as ENTITY_TICKING whatever its real state is, so entities there keep
- * ticking (on stand-in terrain) and Sable does not save away ships over it. Server thread only.
+ * "Lifted" chunks of one dimension: while a chunk is in the set, the entity manager (which listens to
+ * ChunkMap.onFullChunkStatusChange) sees it as ENTITY_TICKING whatever its real state is, so entities there keep
+ * ticking (on stand-in terrain). Server thread only.
  */
 final class Lifter {
     final ServerLevel level;
@@ -67,18 +67,26 @@ final class Lifter {
         }
         LongIterator it = target.iterator();
         while (it.hasNext()) {
-            long key = it.nextLong();
-            if (lifted.contains(key)) {
-                continue;
-            }
-            FullChunkStatus real = realStatus(key);
-            if (!real.isOrAfter(FullChunkStatus.ENTITY_TICKING)) {
-                // Called before the chunk joins the set, so this call is not rewritten or recorded.
-                chunkMap.onFullChunkStatusChange(new ChunkPos(key), FullChunkStatus.ENTITY_TICKING);
-                vanilla.put(key, real);
-            }
-            lifted.add(key);
+            add(it.nextLong());
         }
+    }
+
+    boolean contains(long key) {
+        return lifted.contains(key);
+    }
+
+    /** One more, until the next {@link #update}. */
+    void add(long key) {
+        if (lifted.contains(key)) {
+            return;
+        }
+        FullChunkStatus real = realStatus(key);
+        if (!real.isOrAfter(FullChunkStatus.ENTITY_TICKING)) {
+            // Called before the chunk joins the set, so this call is not rewritten or recorded.
+            chunkMap.onFullChunkStatusChange(new ChunkPos(key), FullChunkStatus.ENTITY_TICKING);
+            vanilla.put(key, real);
+        }
+        lifted.add(key);
     }
 
     /** Every chunk back to its real state (stopping, or the feature turned off). */
@@ -106,17 +114,17 @@ final class Lifter {
 
     /** The state vanilla's last notification gave the chunk, read from the holder's futures. */
     private FullChunkStatus realStatus(long key) {
-        ChunkHolder h = chunkMap.getVisibleChunkIfPresent(key);
+        ChunkHolder h = chunkMap.visibleChunkMap.get(key);
         if (h == null) {
             return FullChunkStatus.INACCESSIBLE;
         }
-        if (h.getEntityTickingChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).isSuccess()) {
+        if (h.getEntityTickingChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().isPresent()) {
             return FullChunkStatus.ENTITY_TICKING;
         }
-        if (h.getTickingChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).isSuccess()) {
+        if (h.getTickingChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().isPresent()) {
             return FullChunkStatus.BLOCK_TICKING;
         }
-        if (h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).isSuccess()) {
+        if (h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().isPresent()) {
             return FullChunkStatus.FULL;
         }
         return FullChunkStatus.INACCESSIBLE;

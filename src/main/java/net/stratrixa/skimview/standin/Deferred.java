@@ -41,7 +41,7 @@ final class Deferred {
     private record Neighbor(BlockPos pos, Block block, BlockPos from, boolean moved) implements Ev {
         public void replay(ServerLevel level) {
             BlockState st = level.getBlockState(pos);
-            st.handleNeighborChanged(level, pos, block, from, moved);
+            st.neighborChanged(level, pos, block, from, moved);
         }
     }
 

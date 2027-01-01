@@ -12,10 +12,10 @@ import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.level.ChunkEvent;
-import net.neoforged.neoforge.event.level.LevelEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.level.ChunkEvent;
+import net.minecraftforge.event.level.LevelEvent;
 import net.stratrixa.skimview.Config;
 import net.stratrixa.skimview.Dimensions;
 import net.stratrixa.skimview.SkimView;
@@ -69,9 +69,9 @@ public final class Previews {
 
     /** Mod construction. */
     public static void register() {
-        NeoForge.EVENT_BUS.addListener(Previews::onTick);
-        NeoForge.EVENT_BUS.addListener(Previews::onChunkLoad);
-        NeoForge.EVENT_BUS.addListener(Previews::onLevelUnload);
+        MinecraftForge.EVENT_BUS.addListener(Previews::onTick);
+        MinecraftForge.EVENT_BUS.addListener(Previews::onChunkLoad);
+        MinecraftForge.EVENT_BUS.addListener(Previews::onLevelUnload);
     }
 
     /**
@@ -103,7 +103,10 @@ public final class Previews {
         }
     }
 
-    private static void onTick(ServerTickEvent.Post event) {
+    private static void onTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) {
+            return;
+        }
         try {
             if (!warmUpWaiting.isEmpty()) {
                 warmUpWhenQuiet();

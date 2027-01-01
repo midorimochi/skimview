@@ -6,9 +6,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
-import net.minecraft.world.RandomizableContainer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -87,7 +87,7 @@ public final class TemplatePlacer {
         for (StructureProcessor p : processors) {
             after = p.finalizeProcessing(region, offset, pivot, before, after, settings);
         }
-        boolean water = settings.shouldApplyWaterlogging();
+        boolean water = settings.shouldKeepLiquids();
         for (StructureTemplate.StructureBlockInfo info : after) {
             BlockPos at = info.pos();
             if (!box.isInside(at)) {
@@ -110,7 +110,7 @@ public final class TemplatePlacer {
         Boolean known = LOOT.get(state.getBlock());
         if (known == null) {
             known = state.getBlock() instanceof EntityBlock e && FeatureLock.isVanilla(state.getBlock().getClass())
-                    && e.newBlockEntity(BlockPos.ZERO, state) instanceof RandomizableContainer;
+                    && e.newBlockEntity(BlockPos.ZERO, state) instanceof RandomizableContainerBlockEntity;
             LOOT.put(state.getBlock(), known);
         }
         return known;

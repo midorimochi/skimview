@@ -2,7 +2,6 @@ package net.stratrixa.skimview;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
-import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
@@ -16,7 +15,6 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.LongArrayTag;
@@ -24,10 +22,6 @@ import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.network.VarInt;
-import net.minecraft.network.codec.ByteBufCodecs;
-import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
@@ -53,8 +47,6 @@ import net.minecraft.world.level.levelgen.Heightmap;
  * vanilla codecs and writing a LevelChunkSection (the slow path); any other section goes through the slow path.
  */
 public final class DiskChunkPacketBuilder {
-    /** Same as ClientboundLightUpdatePacketData.DATA_LAYER_STREAM_CODEC (private there). */
-    private static final StreamCodec<ByteBuf, byte[]> DATA_LAYER_CODEC = ByteBufCodecs.byteArray(2048);
     /** Same as ChunkSerializer.BLOCK_STATE_CODEC (private there). */
     private static final Codec<PalettedContainer<BlockState>> BLOCK_STATE_CODEC = PalettedContainer.codecRW(
             Block.BLOCK_STATE_REGISTRY, BlockState.CODEC, PalettedContainer.Strategy.SECTION_STATES, Blocks.AIR.defaultBlockState());
@@ -162,7 +154,6 @@ public final class DiskChunkPacketBuilder {
         }
 
         // 3. light: light section index = Y - (minSection - 1); arrays are listed in mask bit order (ascending Y).
-        // The empty block-light mask is left clear (no data already means dark on the client).
         int lightCount = count + 2;
         int minLight = ctx.minSection() - 1;
         BitSet skyMask = new BitSet();
@@ -202,6 +193,18 @@ public final class DiskChunkPacketBuilder {
             }
         }
 
+        // The light engine keeps a block light layer for each section within one of a section with blocks; what is not saved
+        // of those is dark, and vanilla lists it in the "empty" mask. Said here for the blocks of this chunk. Vanilla also has
+        // layers next to the blocks of the neighbour chunks, which cannot be seen from here: left out, the client makes them
+        // dark by itself.
+        BitSet emptyBlockMask = new BitSet();
+        for (int i = 0; i < count; i++) {
+            if (sections[i].hasBlocks()) {
+                emptyBlockMask.set(i, i + 3); // section i is light section i + 1
+            }
+        }
+        emptyBlockMask.andNot(blockMask);
+
         // 4. heightmaps sent to the client
         CompoundTag disk = tag.getCompound("Heightmaps");
         CompoundTag heightmaps = new CompoundTag();
@@ -216,8 +219,8 @@ public final class DiskChunkPacketBuilder {
             heightmaps.put(key, new LongArrayTag(disk.getLongArray(key)));
         }
 
-        // 5/6. write the packet bytes, then decode them with the vanilla codec
-        RegistryFriendlyByteBuf out = new RegistryFriendlyByteBuf(Unpooled.buffer(sectionBytes + 8192), ctx.registryAccess());
+        // 5/6. write the packet bytes, then let the packet read them
+        FriendlyByteBuf out = new FriendlyByteBuf(Unpooled.buffer(sectionBytes + 8192));
         try {
             // ClientboundLevelChunkWithLightPacket#write
             out.writeInt(pos.x);
@@ -229,24 +232,28 @@ public final class DiskChunkPacketBuilder {
             for (SectionOut s : sections) {
                 s.write(out);
             }
-            if (out.writerIndex() - start != sectionBytes) {
+            // PalettedContainer.Data#getSerializedSize counts the VarInt of the number of values, not of the longs written:
+            // one byte too many for each section of a single block. Vanilla leaves those bytes 0 at the end of its buffer.
+            int slack = sectionBytes - (out.writerIndex() - start);
+            if (slack < 0 || slack > count) {
                 throw new IllegalStateException("section size mismatch: expected " + sectionBytes + ", wrote " + (out.writerIndex() - start));
             }
+            out.writeZero(slack);
             writeBlockEntities(out, tag, includeBlockEntities);
             // ClientboundLightUpdatePacketData#write
             out.writeBitSet(skyMask);
             out.writeBitSet(blockMask);
             out.writeBitSet(emptySkyMask);
-            out.writeBitSet(new BitSet());
-            out.writeCollection(skyArrays, DATA_LAYER_CODEC);
-            out.writeCollection(blockArrays, DATA_LAYER_CODEC);
+            out.writeBitSet(emptyBlockMask);
+            out.writeCollection(skyArrays, FriendlyByteBuf::writeByteArray);
+            out.writeCollection(blockArrays, FriendlyByteBuf::writeByteArray);
             int bytes = out.readableBytes();
             byte[] raw = null;
             if (keepRaw) {
                 raw = new byte[bytes];
                 out.getBytes(out.readerIndex(), raw);
             }
-            ClientboundLevelChunkWithLightPacket packet = ClientboundLevelChunkWithLightPacket.STREAM_CODEC.decode(out);
+            ClientboundLevelChunkWithLightPacket packet = new ClientboundLevelChunkWithLightPacket(out);
             return new Result(packet, BuildReason.OK, bytes, raw);
         } finally {
             out.release();
@@ -259,6 +266,9 @@ public final class DiskChunkPacketBuilder {
     private interface SectionOut {
         int size();
 
+        /** !LevelChunkSection#hasOnlyAir. */
+        boolean hasBlocks();
+
         void write(FriendlyByteBuf out);
     }
 
@@ -267,6 +277,11 @@ public final class DiskChunkPacketBuilder {
         @Override
         public int size() {
             return section.getSerializedSize();
+        }
+
+        @Override
+        public boolean hasBlocks() {
+            return !section.hasOnlyAir();
         }
 
         @Override
@@ -283,6 +298,11 @@ public final class DiskChunkPacketBuilder {
         }
 
         @Override
+        public boolean hasBlocks() {
+            return nonEmptyBlockCount != 0;
+        }
+
+        @Override
         public void write(FriendlyByteBuf out) {
             out.writeShort(nonEmptyBlockCount);
             states.write(out);
@@ -292,21 +312,22 @@ public final class DiskChunkPacketBuilder {
 
     /**
      * PalettedContainer.Data in network form. bits 0 = SingleValuePalette (one id), otherwise a Linear/HashMap
-     * palette (VarInt count + ids in palette index order). {@code data} is the SimpleBitStorage raw array.
+     * palette (VarInt count + ids in palette index order). {@code data} is the SimpleBitStorage raw array, {@code values}
+     * the number of values in it.
      */
-    private record Container(int bits, int[] ids, long[] data) {
-        /** PalettedContainer.Data#getSerializedSize. */
+    private record Container(int bits, int[] ids, long[] data, int values) {
+        /** PalettedContainer.Data#getSerializedSize (up to one byte more than write() writes, see build). */
         int size() {
             int palette;
             if (bits == 0) {
-                palette = VarInt.getByteSize(ids[0]);
+                palette = FriendlyByteBuf.getVarIntSize(ids[0]);
             } else {
-                palette = VarInt.getByteSize(ids.length);
+                palette = FriendlyByteBuf.getVarIntSize(ids.length);
                 for (int id : ids) {
-                    palette += VarInt.getByteSize(id);
+                    palette += FriendlyByteBuf.getVarIntSize(id);
                 }
             }
-            return 1 + palette + VarInt.getByteSize(data.length) + data.length * 8;
+            return 1 + palette + FriendlyByteBuf.getVarIntSize(values) + data.length * 8;
         }
 
         /** PalettedContainer.Data#write. */
@@ -329,8 +350,8 @@ public final class DiskChunkPacketBuilder {
 
     /** Same as {@code new LevelChunkSection(biomeRegistry)}: all air, all plains, count 0. */
     private static SectionOut emptySection(BuildContext ctx) {
-        return new FastSection((short) 0, new Container(0, new int[] {ctx.airId()}, NO_DATA),
-                new Container(0, new int[] {ctx.plainsId()}, NO_DATA));
+        return new FastSection((short) 0, new Container(0, new int[] {ctx.airId()}, NO_DATA, SECTION_SIZE),
+                new Container(0, new int[] {ctx.plainsId()}, NO_DATA, BIOME_SIZE));
     }
 
     /** The section in network form, or null if it has to go through the codecs. */
@@ -365,7 +386,7 @@ public final class DiskChunkPacketBuilder {
             int bits = n == 1 ? 0 : (n <= 16 ? 4 : Mth.ceillog2(n));
             if (bits == 0) {
                 // unpack ignores "data" here (ZeroBitStorage); count() reports the single value 4096 times
-                states = new Container(0, ids, NO_DATA);
+                states = new Container(0, ids, NO_DATA, SECTION_SIZE);
                 nonEmpty = (short) (SECTION_SIZE * entries[0].weight());
             } else {
                 if (n > 16 && hasDuplicates(entries)) {
@@ -388,11 +409,11 @@ public final class DiskChunkPacketBuilder {
                     }
                     sum += counts[i] * entries[i].weight();
                 }
-                states = new Container(bits, ids, data);
+                states = new Container(bits, ids, data, SECTION_SIZE);
                 nonEmpty = (short) sum;
             }
         } else {
-            states = new Container(0, new int[] {ctx.airId()}, NO_DATA);
+            states = new Container(0, new int[] {ctx.airId()}, NO_DATA, SECTION_SIZE);
             nonEmpty = 0;
         }
 
@@ -417,7 +438,7 @@ public final class DiskChunkPacketBuilder {
             }
             int bits = Mth.ceillog2(n);
             if (bits == 0) {
-                biomes = new Container(0, ids, NO_DATA);
+                biomes = new Container(0, ids, NO_DATA, BIOME_SIZE);
             } else {
                 // Biome indices are never looked up while building, so out-of-range ones are written as they are
                 // (same as the codec path).
@@ -425,10 +446,10 @@ public final class DiskChunkPacketBuilder {
                 if (data == null) {
                     return null;
                 }
-                biomes = new Container(bits, ids, data);
+                biomes = new Container(bits, ids, data, BIOME_SIZE);
             }
         } else {
-            biomes = new Container(0, new int[] {ctx.plainsId()}, NO_DATA);
+            biomes = new Container(0, new int[] {ctx.plainsId()}, NO_DATA, BIOME_SIZE);
         }
         return new FastSection(nonEmpty, states, biomes);
     }
@@ -484,8 +505,8 @@ public final class DiskChunkPacketBuilder {
             return null;
         }
         BlockState state = r.result().get();
-        // LevelChunkSection.recalcBlockCounts adds a block once for !isEmpty() and once more for a non-empty fluid
-        int weight = (state.isEmpty() ? 0 : 1) + (state.getFluidState().isEmpty() ? 0 : 1);
+        // LevelChunkSection.recalcBlockCounts adds a block once for !isAir() and once more for a non-empty fluid
+        int weight = (state.isAir() ? 0 : 1) + (state.getFluidState().isEmpty() ? 0 : 1);
         e = new BlockEntry(state, Block.BLOCK_STATE_REGISTRY.getId(state), weight);
         BLOCK_CACHE.putIfAbsent(t.copy(), e);
         return e;
@@ -509,8 +530,8 @@ public final class DiskChunkPacketBuilder {
 
     // ---------------------------------------------------------------- block entities
 
-    /** Same shape as ClientboundLevelChunkPacketData.BlockEntityInfo LIST_STREAM_CODEC, but the tag is always null. */
-    private static void writeBlockEntities(RegistryFriendlyByteBuf out, CompoundTag tag, boolean include) {
+    /** Same shape as ClientboundLevelChunkPacketData.BlockEntityInfo#write, but the tag is always null. */
+    private static void writeBlockEntities(FriendlyByteBuf out, CompoundTag tag, boolean include) {
         if (!include) {
             out.writeVarInt(0);
             return;
@@ -533,7 +554,7 @@ public final class DiskChunkPacketBuilder {
             CompoundTag be = entries.get(i);
             out.writeByte(SectionPos.sectionRelative(be.getInt("x")) << 4 | SectionPos.sectionRelative(be.getInt("z")));
             out.writeShort(be.getInt("y"));
-            ByteBufCodecs.registry(Registries.BLOCK_ENTITY_TYPE).encode(out, types.get(i));
+            out.writeId(BuiltInRegistries.BLOCK_ENTITY_TYPE, types.get(i));
             out.writeNbt(null);
         }
     }

@@ -10,7 +10,7 @@ import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import java.util.Map;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Heightmap;
 
@@ -19,10 +19,18 @@ import net.minecraft.world.level.levelgen.Heightmap;
  *
  * @param sections   one per section of the dimension; null entries become empty (air) sections
  * @param heightmaps raw heightmap data by type; missing types are computed from the blocks
+ * @param capsTag    1.20.1: the saved capabilities other mods attached to the chunk (they are read from the stand-in too)
+ * @param live       the chunk in memory these contents were taken from; it answers for its capabilities itself
  */
 public record StandInContent(LevelChunkSection[] sections, Map<Heightmap.Types, long[]> heightmaps, Origin origin,
                              @Nullable CompoundTag structuresTag, @Nullable Map<Structure, StructureStart> starts,
-                             @Nullable Map<Structure, LongSet> references) {
+                             @Nullable Map<Structure, LongSet> references, @Nullable CompoundTag capsTag, @Nullable LevelChunk live) {
+    /** Without capabilities. */
+    public StandInContent(LevelChunkSection[] sections, Map<Heightmap.Types, long[]> heightmaps, Origin origin, @Nullable CompoundTag structuresTag,
+                          @Nullable Map<Structure, StructureStart> starts, @Nullable Map<Structure, LongSet> references) {
+        this(sections, heightmaps, origin, structuresTag, starts, references, null, null);
+    }
+
     /** Without structure data (no structure starts or references). */
     public StandInContent(LevelChunkSection[] sections, Map<Heightmap.Types, long[]> heightmaps, Origin origin) {
         this(sections, heightmaps, origin, null, null, null);
@@ -41,13 +49,13 @@ public record StandInContent(LevelChunkSection[] sections, Map<Heightmap.Types, 
     static StandInContent fromLive(LevelChunk chunk) {
         Map<Heightmap.Types, long[]> hm = new EnumMap<>(Heightmap.Types.class);
         for (Map.Entry<Heightmap.Types, Heightmap> e : chunk.getHeightmaps()) {
-            if (ChunkStatus.FULL.getChunkSaveHeightmaps().contains(e.getKey())) {
+            if (ChunkStatus.FULL.heightmapsAfter().contains(e.getKey())) {
                 hm.put(e.getKey(), e.getValue().getRawData().clone());
             }
         }
         Map<Structure, LongSet> refs = new HashMap<>();
         chunk.getAllReferences().forEach((s, set) -> refs.put(s, new LongOpenHashSet(set)));
-        return new StandInContent(chunk.getSections().clone(), hm, Origin.DISK, null, new HashMap<>(chunk.getAllStarts()), refs);
+        return new StandInContent(chunk.getSections().clone(), hm, Origin.DISK, null, new HashMap<>(chunk.getAllStarts()), refs, null, chunk);
     }
 
     public enum Origin {

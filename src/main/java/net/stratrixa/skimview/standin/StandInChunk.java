@@ -4,6 +4,7 @@ import java.util.EnumSet;
 import java.util.Map;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
@@ -18,10 +19,12 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.chunk.storage.ChunkSerializer;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext;
 import net.minecraft.world.level.chunk.UpgradeData;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.gameevent.GameEventListenerRegistry;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.ticks.LevelChunkTicks;
+import net.minecraftforge.common.capabilities.Capability;
+import net.minecraftforge.common.util.LazyOptional;
 
 /**
  * A read-only chunk handed out on the server thread while the real chunk is not loaded (EmptyLevelChunk is the model).
@@ -47,7 +50,7 @@ public final class StandInChunk extends LevelChunk {
         this.protoOnDisk = protoOnDisk;
         this.protoStatus = protoStatus;
         EnumSet<Heightmap.Types> missing = EnumSet.noneOf(Heightmap.Types.class);
-        for (Heightmap.Types type : ChunkStatus.FULL.getChunkSaveHeightmaps()) {
+        for (Heightmap.Types type : ChunkStatus.FULL.heightmapsAfter()) {
             long[] data = content.heightmaps().get(type);
             if (data != null) {
                 this.setHeightmap(type, data);
@@ -60,6 +63,8 @@ public final class StandInChunk extends LevelChunk {
         }
         this.hasStructures = content.hasStructures();
         this.structuresTag = content.structuresTag();
+        this.capsTag = content.capsTag();
+        this.live = content.live();
         if (content.starts() != null) {
             super.setAllStarts(content.starts());
         }
@@ -72,6 +77,26 @@ public final class StandInChunk extends LevelChunk {
     /** Saved structure data not unpacked yet (it is only needed for structure lookups). */
     @Nullable
     private CompoundTag structuresTag;
+
+    /** Saved capabilities not unpacked yet. */
+    @Nullable
+    private CompoundTag capsTag;
+    @Nullable
+    private final LevelChunk live;
+
+    /** What other mods attached to the chunk, as saved. Changes to it are lost, unless the chunk is still in memory. */
+    @Override
+    public <T> LazyOptional<T> getCapability(Capability<T> cap, @Nullable Direction side) {
+        if (live != null) {
+            return live.getCapability(cap, side);
+        }
+        CompoundTag tag = capsTag;
+        if (tag != null) {
+            capsTag = null;
+            readCapsFromNBT(tag);
+        }
+        return super.getCapability(cap, side);
+    }
 
     private void unpackStructures() {
         CompoundTag tag = structuresTag;
@@ -172,7 +197,7 @@ public final class StandInChunk extends LevelChunk {
     @Override
     public BlockState setBlockState(BlockPos pos, BlockState state, boolean isMoving) {
         // Someone holds this stand-in and writes to it directly (Level.setBlock loads the real chunk first, but e.g.
-        // Sable's LevelAccelerator.setBlockFast does not). The change belongs in the real chunk, so load that (waiting
+        // code that keeps the chunk it read does not). The change belongs in the real chunk, so load that (waiting
         // for it) and change it there; only if it cannot be loaded (off the server thread, or a failure) is the change
         // dropped.
         LevelChunk real = real();
@@ -185,7 +210,7 @@ public final class StandInChunk extends LevelChunk {
 
     /**
      * Only where this stand-in has a block with a block entity: then the real chunk is loaded (waiting for it) and its
-     * block entity returned, so that e.g. Sable's ship assembly moves a chest with its contents. Elsewhere null, without
+     * block entity returned, so that e.g. a ship assembly moves a chest with its contents. Elsewhere null, without
      * loading anything.
      */
     @Nullable

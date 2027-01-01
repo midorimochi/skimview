@@ -6,7 +6,7 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import javax.annotation.Nullable;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerLevel;
@@ -129,7 +129,7 @@ final class StandInStore {
     @Nullable
     private final FallbackSource fallback;
     private final Long2ObjectLinkedOpenHashMap<Entry> entries = new Long2ObjectLinkedOpenHashMap<>();
-    /** Chunks a stand-in was handed out for since their real chunk last loaded (for the Sable section swap). */
+    /** Chunks a stand-in was handed out for since their real chunk last loaded (for the swap of physics sections). */
     final LongOpenHashSet handedOut = new LongOpenHashSet();
     /** The part of handedOut whose stand-in was preview terrain (the swap redoes their neighbours' sections too). */
     final LongOpenHashSet handedOutPreview = new LongOpenHashSet();
@@ -362,7 +362,7 @@ final class StandInStore {
     @Nullable
     private StandInContent air;
     /**
-     * Chunks answered with air for Sable (StandIns.airStandIn) whose physics sections next to them have not been redone
+     * Chunks answered with air for a ship mod (StandIns.airStandIn) whose physics sections next to them have not been redone
      * yet: once the stand-in is made (or the real chunk loads), they are swapped.
      */
     final LongOpenHashSet airPending = new LongOpenHashSet();
@@ -388,21 +388,21 @@ final class StandInStore {
     }
 
     /**
-     * Withdraws the builds that have not started and whose chunk is in no {@code wanted} set any more (the player went
+     * Withdraws the builds that have not started and whose chunk is not {@code wanted} any more (the player went
      * past it). They would otherwise keep the place they got when they were near and delay the ones that are near now.
      * A build made for a read of the feeder stays while {@code keepShared} says so (it is in a zone, where the server
      * thread may need the stand-in). A later request builds the chunk again.
      *
      * @return how many were withdrawn
      */
-    int retain(it.unimi.dsi.fastutil.longs.LongSet wanted, java.util.function.LongPredicate keepShared) {
+    int retain(java.util.function.LongPredicate wanted, java.util.function.LongPredicate keepShared) {
         int n = 0;
         var it = entries.long2ObjectEntrySet().fastIterator();
         while (it.hasNext()) {
             var en = it.next();
             Build b = en.getValue().build;
             long key = en.getLongKey();
-            if (b.isWaiting() && !en.getValue().keep && !wanted.contains(key) && !(en.getValue().shared && keepShared.test(key))) {
+            if (b.isWaiting() && !en.getValue().keep && !wanted.test(key) && !(en.getValue().shared && keepShared.test(key))) {
                 b.cancel();
                 // a worker may have taken it just now: then it stays
                 if (b.result.isCancelled()) {

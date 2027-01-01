@@ -9,32 +9,18 @@ displayName = "${mod_name}"
 authors = "${mod_authors}"
 description = '''${mod_description}'''
 # No blocks, items, registries or network payloads: players without the mod can join a world that has it.
-
-[[mixins]]
-config = "${mod_id}.mixins.json"
-
-[[accessTransformers]]
-file = "META-INF/accesstransformer.cfg"
+displayTest = "IGNORE_ALL_VERSION"
 
 [[dependencies.${mod_id}]]
-modId = "neoforge"
-type = "required"
-versionRange = "${neo_version_range}"
+modId = "forge"
+mandatory = true
+versionRange = "${forge_version_range}"
 ordering = "NONE"
 side = "BOTH"
 
 [[dependencies.${mod_id}]]
 modId = "minecraft"
-type = "required"
+mandatory = true
 versionRange = "${minecraft_version_range}"
-ordering = "NONE"
-side = "BOTH"
-
-# The same feature under another name: two copies would send every chunk twice.
-[[dependencies.${mod_id}]]
-modId = "mc3view"
-type = "incompatible"
-reason = "SkimView replaces it; both do the same"
-versionRange = "*"
 ordering = "NONE"
 side = "BOTH"

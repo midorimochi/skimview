@@ -13,19 +13,19 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.bus.api.IEventBus;
-import net.neoforged.fml.ModContainer;
-import net.neoforged.fml.common.Mod;
-import net.neoforged.fml.config.ModConfig;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.RegisterCommandsEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.event.level.ChunkEvent;
-import net.neoforged.neoforge.event.level.ChunkWatchEvent;
-import net.neoforged.neoforge.event.level.LevelEvent;
-import net.neoforged.neoforge.event.server.ServerStartedEvent;
-import net.neoforged.neoforge.event.server.ServerStoppingEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.level.ChunkEvent;
+import net.minecraftforge.event.level.ChunkWatchEvent;
+import net.minecraftforge.event.level.LevelEvent;
+import net.minecraftforge.event.server.ServerStartedEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.fml.ModLoadingContext;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.config.ModConfig;
 import net.stratrixa.skimview.preview.PreviewCommands;
 import net.stratrixa.skimview.preview.Previews;
 import net.stratrixa.skimview.standin.StandIns;
@@ -42,20 +42,21 @@ public final class SkimView {
     @Nullable
     private static volatile MinecraftServer running;
 
-    public SkimView(IEventBus modBus, ModContainer container) {
-        container.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
-        NeoForge.EVENT_BUS.addListener(SkimView::onServerStarted);
-        NeoForge.EVENT_BUS.addListener(SkimView::onServerStopping);
-        NeoForge.EVENT_BUS.addListener(SkimView::onServerTick);
-        NeoForge.EVENT_BUS.addListener(SkimView::onChunkSent);
-        NeoForge.EVENT_BUS.addListener(SkimView::onChunkUnWatch);
-        NeoForge.EVENT_BUS.addListener(SkimView::onLoggedOut);
-        NeoForge.EVENT_BUS.addListener(SkimView::onChangedDimension);
-        NeoForge.EVENT_BUS.addListener(SkimView::onRespawn);
-        NeoForge.EVENT_BUS.addListener(SkimView::onRegisterCommands);
-        NeoForge.EVENT_BUS.addListener(SkimView::onChunkLoad);
-        NeoForge.EVENT_BUS.addListener(SkimView::onChunkUnload);
-        NeoForge.EVENT_BUS.addListener(SkimView::onLevelUnload);
+    public SkimView() {
+        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, Config.SPEC);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onServerStarted);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onServerStopping);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onServerStopped);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onServerTick);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onChunkSent);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onChunkUnWatch);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onLoggedOut);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onChangedDimension);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onRespawn);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onRegisterCommands);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onChunkLoad);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onChunkUnload);
+        MinecraftForge.EVENT_BUS.addListener(SkimView::onLevelUnload);
         Previews.register();
     }
 
@@ -79,9 +80,14 @@ public final class SkimView {
         stop(event.getServer());
     }
 
+    /** After a crash of the server ServerStoppingEvent does not come, only this. */
+    private static void onServerStopped(ServerStoppedEvent event) {
+        stop(event.getServer());
+    }
+
     /**
      * Ends everything that belongs to the running world. Called before the worlds are saved: from ServerStoppingEvent, and
-     * from the start of MinecraftServer.stopServer, which is also reached after a crash. The second call finds nothing.
+     * from the start of MinecraftServer.stopServer, which is also reached after a crash. Later calls find nothing.
      *
      * @param server only if this one is running; null = whichever is
      */
@@ -127,9 +133,9 @@ public final class SkimView {
         }
     }
 
-    private static void onServerTick(ServerTickEvent.Post event) {
+    private static void onServerTick(TickEvent.ServerTickEvent event) {
         ChunkFeeder f = feeder;
-        if (f == null) {
+        if (f == null || event.phase != TickEvent.Phase.END) {
             return;
         }
         try {
@@ -139,7 +145,23 @@ public final class SkimView {
         }
     }
 
-    private static void onChunkSent(ChunkWatchEvent.Sent event) {
+    /** ServerPlayerMixin: vanilla is about to send this chunk; true if the client has exactly the same already. */
+    public static boolean clientHasSame(ServerPlayer player, net.minecraft.world.level.ChunkPos pos,
+                                        net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket packet) {
+        ChunkFeeder f = feeder;
+        if (f == null) {
+            return false;
+        }
+        try {
+            return !Boolean.getBoolean("skimview.debug.sendSame") && f.clientHasSame(player, pos, packet);
+        } catch (Throwable t) {
+            f.logOnce("comparing a real chunk with the one sent early failed", t);
+            return false;
+        }
+    }
+
+    /** 1.20.1: fired right after vanilla sent the chunk (there is no queue between the two). */
+    private static void onChunkSent(ChunkWatchEvent.Watch event) {
         ChunkFeeder f = feeder;
         if (f == null) {
             return;
@@ -147,7 +169,7 @@ public final class SkimView {
         try {
             f.onSent(event.getPlayer(), event.getLevel(), event.getPos());
         } catch (Throwable t) {
-            f.logOnce("handling ChunkWatchEvent.Sent failed", t);
+            f.logOnce("handling ChunkWatchEvent.Watch failed", t);
         }
     }
 
@@ -211,15 +233,15 @@ public final class SkimView {
 
     private static void onChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
         ChunkFeeder f = feeder;
-        if (f != null) {
-            f.clear(event.getEntity().getUUID());
+        if (f != null && event.getEntity() instanceof ServerPlayer player) {
+            f.clearStale(player);
         }
     }
 
     private static void onRespawn(PlayerEvent.PlayerRespawnEvent event) {
         ChunkFeeder f = feeder;
-        if (f != null) {
-            f.clear(event.getEntity().getUUID());
+        if (f != null && event.getEntity() instanceof ServerPlayer player) {
+            f.clearStale(player);
         }
     }
 
@@ -268,7 +290,8 @@ public final class SkimView {
         }
         lines.add("skimview enabled=" + Config.ENABLED.get() + " sent=" + f.sent + " (from memory " + f.sentFromMemory + ") failed=" + failedTotal
                 + (reasons.isEmpty() ? "" : " (" + reasons + ")")
-                + " droppedRealFirst=" + f.droppedRealFirst + " droppedOutOfView=" + f.droppedOutOfView);
+                + " droppedRealFirst=" + f.droppedRealFirst + " droppedOutOfView=" + f.droppedOutOfView
+                + " realSame(not sent again)=" + f.realSame + " realDiffers(unknown, blocks, blockEntities, light, noEntityPacket)=" + java.util.Arrays.toString(f.realDiffers));
         lines.add(String.format("avg read %.2f ms (%d), avg build %.2f ms (%d), avg packet %d bytes (%d)",
                 f.readCount == 0 ? 0.0 : f.readNanos / 1e6 / f.readCount, f.readCount,
                 f.buildCount == 0 ? 0.0 : f.buildNanos / 1e6 / f.buildCount, f.buildCount,

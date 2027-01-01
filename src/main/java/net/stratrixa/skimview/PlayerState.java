@@ -25,10 +25,15 @@ final class PlayerState {
     final ServerPlayer player;
     final ResourceKey<Level> dimension;
 
+    /** View distance of the level when last looked at (ChunkFeeder.viewDistances). */
+    int viewDistance;
+
     /** Chunks vanilla has sent. */
     final LongOpenHashSet realSent = new LongOpenHashSet();
     /** skimview state per chunk. */
     final Long2ByteOpenHashMap fake = new Long2ByteOpenHashMap();
+    /** Prints of the SENT chunks (ChunkPrint): what the client shows there. */
+    final Long2ObjectOpenHashMap<ChunkPrint> prints = new Long2ObjectOpenHashMap<>();
     /** For FAILED chunks: the tick at which they may be tried again. */
     final Long2IntOpenHashMap retryAt = new Long2IntOpenHashMap();
     /** Tick at which a not-yet-sent chunk in view was first seen. */
@@ -108,6 +113,7 @@ final class PlayerState {
         this.id = player.getUUID();
         this.player = player;
         this.dimension = player.serverLevel().dimension();
+        this.viewDistance = ChunkView.of(player).viewDistance();
         this.fake.defaultReturnValue(NONE);
     }
 
@@ -125,6 +131,7 @@ final class PlayerState {
     void forget(long key) {
         requestedAt.remove(key);
         fake.remove(key);
+        prints.remove(key);
         retryAt.remove(key);
         waiting.remove(key);
         PreviewTicket t = previews.remove(key);

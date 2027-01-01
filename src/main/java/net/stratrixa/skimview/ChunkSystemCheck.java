@@ -5,8 +5,8 @@ import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 
 /**
  * Where another mod replaces the chunk system, the hooks being in place does not say that it still tells vanilla's side what
@@ -52,11 +52,12 @@ public final class ChunkSystemCheck {
     /** At the start of a server and once per tick. */
     static void tick() {
         LevelChunk c = loaded;
-        if (passed || c == null) {
-            return;
+        if (passed || c == null || !Features.standInAvailable()) {
+            return; // nothing to decide without stand-ins
         }
-        ChunkHolder h = c.getLevel() instanceof ServerLevel level ? level.getChunkSource().chunkMap.getVisibleChunkIfPresent(c.getPos().toLong()) : null;
-        if (told && h != null && h.getChunkIfPresent(ChunkStatus.FULL) == c && h.getLatestChunk() == c) {
+        ChunkHolder h = c.getLevel() instanceof ServerLevel level ? level.getChunkSource().chunkMap.visibleChunkMap.get(c.getPos().toLong()) : null;
+        if (told && h != null && h.getFutureIfPresent(ChunkStatus.FULL).getNow(ChunkHolder.UNLOADED_CHUNK).left().orElse(null) == c
+                && h.getLastAvailable() == c) {
             passed = true;
             loaded = null;
             SkimView.LOGGER.info("skimview: the chunk system works as expected; stand-in chunks are on.");
