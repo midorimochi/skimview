@@ -36,6 +36,8 @@ public final class Config {
     public static final ModConfigSpec.BooleanValue PREVIEW_VEGETATION;
     public static final ModConfigSpec.IntValue PREVIEW_CACHE_CHUNKS;
     public static final ModConfigSpec.BooleanValue PREVIEW_STRUCTURES;
+    public static final ModConfigSpec.BooleanValue DH_REAL_TERRAIN;
+    public static final ModConfigSpec.BooleanValue DH_WAITS;
     public static final ModConfigSpec.BooleanValue DEBUG_NEAR_LOG;
     public static final ModConfigSpec.IntValue PREVIEW_WARMUP_CHUNKS;
     public static final ModConfigSpec.BooleanValue DEBUG_SYNC_BUILD_LOG;
@@ -134,6 +136,13 @@ public final class Config {
                         "does it at its start for the Overworld and the End and for any other dimension when the first player enters it;",
                         "in singleplayer it begins 15 s after you entered the dimension. 0 = off.")
                 .defineInRange("previewWarmupChunks", 512, 0, 4096);
+        DH_REAL_TERRAIN = b.comment("Client, next to Distant Horizons: in fast flight it draws its own rough terrain from close to the camera on, and",
+                        "from high up even right below you. true = the real terrain stays visible as far as it is there. Changes nothing in",
+                        "the config of Distant Horizons. Does nothing if you have set its reduceOverdrawWithFastMovement to false.")
+                .define("dhKeepRealTerrain", true);
+        DH_WAITS = b.comment("Next to Distant Horizons (and Turbo for Distant Horizons): while someone flies fast and terrain near them is still to be",
+                        "made, its threads get the CPU only after that, and Turbo makes one piece of distant terrain at a time.")
+                .define("dhWaits", true);
         DEBUG_NEAR_LOG = b.comment("Diagnostics: once a second, log for each fast or active player why the chunks next to it that the",
                         "client lacks are missing, and how long the chunks sent next to it took.")
                 .define("debugNearLog", false);
