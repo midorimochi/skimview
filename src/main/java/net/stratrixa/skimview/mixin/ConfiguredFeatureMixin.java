@@ -9,6 +9,7 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.minecraft.world.level.levelgen.feature.Feature;
+import net.stratrixa.skimview.preview.DynamicTrees;
 import net.stratrixa.skimview.preview.FeatureLock;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -29,6 +30,7 @@ public abstract class ConfiguredFeatureMixin {
         }
         lock.lock();
         try {
+            DynamicTrees.startAnew(feature, level.getSeed(), pos);
             return original.call(level, generator, random, pos);
         } finally {
             lock.unlock();

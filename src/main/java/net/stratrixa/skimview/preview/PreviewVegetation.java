@@ -126,6 +126,9 @@ final class PreviewVegetation {
     /** Structures of the registry by step; all 0 if the world has none. */
     private final int[] structuresIn = new int[STEPS];
     private final Map<Set<Holder<Biome>>, Plan> plans = new ConcurrentHashMap<>();
+    /** Null until the first tree of that mod. Made under its lock. */
+    @Nullable
+    private volatile Optional<DynamicTrees> dynamicTrees;
     private final Parts<Terrain> terrains = new Parts<>();
     private final Parts<Overlay> overlays = new Parts<>();
 
@@ -488,6 +491,9 @@ final class PreviewVegetation {
                     boolean anywhere = e.deep != null && reachesSurface(e, region, origin, lowest);
                     if (shown || anywhere) {
                         place(e.feature, region, random, origin, lowest, anywhere, pos, starts);
+                        if (e.modded && DynamicTrees.is(e.feature.feature().value().feature())) {
+                            dynamicTrees(e).ifPresent(d -> d.used(pos));
+                        }
                     }
                 } catch (Exception | LinkageError | StackOverflowError | AssertionError t) {
                     // a vanilla feature that makes a mob or the like does that last (the obsidian pillars of the End): what stands, stays
@@ -522,6 +528,23 @@ final class PreviewVegetation {
             b.structures.place(s, region, b.structures.manager(pos, starts), random, pos, lowest, waits);
         }
         return next;
+    }
+
+    /** Empty if there is nothing to look after. */
+    private Optional<DynamicTrees> dynamicTrees(Entry e) {
+        Optional<DynamicTrees> d = dynamicTrees;
+        if (d == null) {
+            d = Optional.ofNullable(DynamicTrees.create(b.level, e.feature.feature().value().feature()));
+            dynamicTrees = d;
+        }
+        return d;
+    }
+
+    void savedChunkRead(ChunkPos pos) {
+        Optional<DynamicTrees> d = dynamicTrees;
+        if (d != null) {
+            d.ifPresent(t -> t.neighbourRead(pos));
+        }
     }
 
     private static long turned(long seed, int nth) {

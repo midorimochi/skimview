@@ -33,7 +33,7 @@ Put the jar in the `mods` folder of whichever side runs the world.
 
 ## Compatibility
 
-- **Tested with:** Embeddium, Canary, Radium, ModernFix, FerriteCore, Create, Valkyrien Skies 2, Eureka, Immersive Aircraft, and terrain mods such as Terralith, Tectonic, Lithosphere, Nullscape, Stellarity, Biomes O' Plenty and Oh The Biomes We've Gone
+- **Tested with:** Embeddium, Canary, Radium, ModernFix, FerriteCore, Create, Valkyrien Skies 2, Eureka, Immersive Aircraft, and terrain mods such as Terralith, Tectonic, Lithosphere, Nullscape, Stellarity, Biomes O' Plenty and Oh The Biomes We've Gone, Dynamic Trees
 - **Valkyrien Skies 2:** ships can fly over and land on terrain that isn't fully loaded yet. Valkyrien Skies 2 doesn't start together with Canary or Radium unless you put `mixin.ai.poi=false` into `config/canary.properties` or `config/lithium.properties`. That is so without SkimView too. Standing on the deck of a fast ship, rather than sitting, can rarely crash the server. That appears to be a bug in Valkyrien Skies 2.
 - **With Terralith and Tectonic together**, terrain takes a lot longer to compute on 1.20.1, so little preview terrain can be shown while you fly very fast. The server still stays smooth.
 - **Modded dimensions:** SkimView works on its own in every dimension that uses the game's noise-based terrain generator, which most mods do. Twilight Forest and The Aether have extra support.

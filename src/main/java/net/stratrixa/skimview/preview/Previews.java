@@ -403,4 +403,12 @@ public final class Previews {
             SkimView.LOGGER.error("skimview: {} (further identical errors are not logged)", what, t);
         }
     }
+
+    /** A saved chunk is being read from disk. Only told next to Dynamic Trees. Any thread. */
+    public static void savedChunkRead(ServerLevel level, ChunkPos pos) {
+        Optional<PreviewStore> s = STORES.get(level);
+        if (s != null && s.isPresent() && s.get().vegetation != null) {
+            s.get().vegetation.savedChunkRead(pos);
+        }
+    }
 }

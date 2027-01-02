@@ -484,9 +484,9 @@ public final class PreviewCommands {
                     ff.add(CompletableFuture.supplyAsync(() -> b.build(p, PreviewBuilder.Mode.FULL), ex));
                 }
             }
-            CompletableFuture.allOf(pf.toArray(new CompletableFuture[0])).join();
-            CompletableFuture.allOf(ff.toArray(new CompletableFuture[0])).join();
-            CompletableFuture.allOf(vf.toArray(new CompletableFuture[0])).join();
+            CompletableFuture<?>[] all = java.util.stream.Stream.of(pf, ff, vf).flatMap(List::stream).toArray(CompletableFuture[]::new);
+            // not join(): a mod's feature in real generation may ask this thread for something while the previews wait for it
+            level.getServer().managedBlock(CompletableFuture.allOf(all)::isDone);
         } finally {
             ex.shutdown();
         }

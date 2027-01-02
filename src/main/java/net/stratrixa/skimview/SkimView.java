@@ -13,16 +13,19 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.level.ChunkDataEvent;
 import net.minecraftforge.event.level.ChunkEvent;
 import net.minecraftforge.event.level.ChunkWatchEvent;
 import net.minecraftforge.event.level.LevelEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
@@ -57,6 +60,9 @@ public final class SkimView {
         MinecraftForge.EVENT_BUS.addListener(SkimView::onChunkLoad);
         MinecraftForge.EVENT_BUS.addListener(SkimView::onChunkUnload);
         MinecraftForge.EVENT_BUS.addListener(SkimView::onLevelUnload);
+        if (ModList.get().isLoaded("dynamictrees")) {
+            MinecraftForge.EVENT_BUS.addListener(SkimView::onChunkData);
+        }
         Previews.register();
     }
 
@@ -211,6 +217,13 @@ public final class SkimView {
             } catch (Throwable t) {
                 feeder.logOnce("handling ChunkEvent.Unload failed", t);
             }
+        }
+    }
+
+    /** Dynamic Trees only. Not on the server thread. */
+    private static void onChunkData(ChunkDataEvent.Load event) {
+        if (event.getStatus() == ChunkStatus.ChunkType.LEVELCHUNK && event.getLevel() instanceof ServerLevel level) {
+            Previews.savedChunkRead(level, event.getChunk().getPos());
         }
     }
 

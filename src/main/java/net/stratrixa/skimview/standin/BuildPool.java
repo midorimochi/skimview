@@ -228,17 +228,37 @@ public final class BuildPool {
     /**
      * Drops what is queued and waits for what is running. Never interrupts: a thread interrupted while it reads a
      * structure from a mod jar closes that jar's channel for the whole game, and in singleplayer the game goes on.
+     * On the server thread the work for its chunks goes on meanwhile: a worker may wait for a mod's feature in real generation
+     * that has asked for a chunk (Dynamic Trees does).
      */
     public static void shutdown(ThreadPoolExecutor executor) {
         executor.getQueue().clear();
         executor.shutdown();
         try {
-            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+            if (!terminated(executor, 5_000_000_000L)) {
                 net.stratrixa.skimview.SkimView.LOGGER.warn("skimview: a worker thread is still busy after the world stopped");
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    private static boolean terminated(ThreadPoolExecutor executor, long nanos) throws InterruptedException {
+        net.minecraft.server.MinecraftServer server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
+        if (server == null || !server.isSameThread()) {
+            return executor.awaitTermination(nanos, TimeUnit.NANOSECONDS);
+        }
+        long end = System.nanoTime() + nanos;
+        while (!executor.awaitTermination(1, TimeUnit.MILLISECONDS)) {
+            if (System.nanoTime() > end) {
+                return false;
+            }
+            for (net.minecraft.server.level.ServerLevel level : server.getAllLevels()) {
+                while (level.getChunkSource().pollTask() && !executor.isTerminated() && System.nanoTime() < end) {
+                }
+            }
+        }
+        return true;
     }
 
     /** Runs its target if no worker has taken the target yet. */
