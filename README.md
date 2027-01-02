@@ -6,7 +6,7 @@ Keeps terrain in view while flying fast, even over ungenerated areas. A NeoForge
 
 ## What it does
 
-When you fly fast, Minecraft often struggles to load or generate chunks quickly enough. You end up flying over unloaded void while the game stutters waiting for terrain.
+Some mods add vehicles that are much faster than anything in vanilla, such as planes. At those speeds, Minecraft often struggles to load or generate chunks quickly enough. You end up flying over unloaded void while the game stutters waiting for terrain.
 
 SkimView fills that gap:
 
@@ -15,7 +15,7 @@ SkimView fills that gap:
 - **Preview terrain is solid.** You can land on and collide with it instead of falling through.
 - **Less stuttering.** While flying fast, fewer chunks are fully loaded around you, reducing server and game stalls.
 
-The fast-flight features start at about 20 blocks per second, so walking and non-sprinting creative flight won't trigger them.
+Made for mods that add fast vehicles. The fast-flight features start at about 20 blocks per second.
 
 ## Requirements
 
