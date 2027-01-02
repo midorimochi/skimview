@@ -21,6 +21,7 @@ The fast-flight features start at about 20 blocks per second, so walking and non
 
 - Minecraft 1.21.1
 - NeoForge 21.1.x
+- **Recommended for players: Sodium.** SkimView gets terrain to you sooner, but your game still has to draw it. Without Sodium, drawing can fall behind when you fly very fast, so terrain shows up late even though it has already arrived. Sodium goes on the client. The server doesn't need it.
 
 ## Installation
 
