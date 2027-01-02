@@ -1,6 +1,6 @@
 # SkimView
 
-Keeps terrain in view while flying fast, even over ungenerated areas. A NeoForge mod for Minecraft 1.21.1.
+Keeps terrain in view while flying fast, even over ungenerated areas. A NeoForge mod for Minecraft 1.21.1. The Forge version for 1.20.1 (beta) is on the [`forge-1.20.1`](https://github.com/midorimochi/skimview/tree/forge-1.20.1) branch.
 
 **[Download on CurseForge](https://www.curseforge.com/minecraft/mc-mods/skimview)**
 
