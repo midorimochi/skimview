@@ -14,6 +14,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
@@ -29,6 +30,7 @@ import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
+import net.minecraftforge.fml.loading.FMLEnvironment;
 import net.stratrixa.skimview.preview.PreviewCommands;
 import net.stratrixa.skimview.preview.Previews;
 import net.stratrixa.skimview.standin.StandIns;
@@ -44,6 +46,7 @@ public final class SkimView {
     /** The server the state belongs to; null while none runs. */
     @Nullable
     private static volatile MinecraftServer running;
+    private static boolean distantHorizons;
 
     public SkimView() {
         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, Config.SPEC);
@@ -62,6 +65,10 @@ public final class SkimView {
         MinecraftForge.EVENT_BUS.addListener(SkimView::onLevelUnload);
         if (ModList.get().isLoaded("dynamictrees")) {
             MinecraftForge.EVENT_BUS.addListener(SkimView::onChunkData);
+        }
+        distantHorizons = ModList.get().isLoaded("distanthorizons");
+        if (distantHorizons && FMLEnvironment.dist == Dist.CLIENT) {
+            net.stratrixa.skimview.client.DistantHorizonsView.register();
         }
         Previews.register();
     }
@@ -123,6 +130,7 @@ public final class SkimView {
             LOGGER.error("skimview: resetting the fast travel state failed", t);
         }
         ChunkSystemCheck.stop();
+        DistantHorizonsLoad.reset();
         DiskChunkPacketBuilder.clearCache();
     }
 
@@ -146,6 +154,9 @@ public final class SkimView {
         }
         try {
             f.tick();
+            if (distantHorizons) {
+                DistantHorizonsLoad.tick();
+            }
         } catch (Throwable t) {
             f.logOnce("tick failed", t);
         }
@@ -313,6 +324,7 @@ public final class SkimView {
                 f.sharedJoined, f.sharedReused, f.readCapDeferred));
         lines.addAll(StandIns.statusLines());
         lines.addAll(Previews.statusLines());
+        DistantHorizonsLoad.addStatus(lines);
         for (PlayerState st : f.states().values()) {
             ServerPlayer p = st.player;
             int[] v = ChunkFeeder.viewCounts(st);

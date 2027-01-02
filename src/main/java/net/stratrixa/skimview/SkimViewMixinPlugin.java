@@ -31,6 +31,9 @@ public final class SkimViewMixinPlugin implements IMixinConfigPlugin {
         if (name.startsWith("Lithium")) {
             return Features.lithium();
         }
+        if (name.startsWith("Turbo")) {
+            return Features.modLoaded("dhturbo");
+        }
         if (name.startsWith("Sable")) {
             return Features.modLoaded("sable");
         }

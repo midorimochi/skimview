@@ -30,6 +30,7 @@
     "ShapeUpdateMixin",
     "MinecraftServerMixin",
     "ServerGamePacketListenerMixin",
+    "TurboLoadMixin",
     "LithiumSweeperMixin",
     "LithiumSupportMixin",
     "ServerPlayerMixin"
