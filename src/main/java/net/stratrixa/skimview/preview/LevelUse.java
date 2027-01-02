@@ -16,7 +16,8 @@ import org.objectweb.asm.tree.MethodNode;
  * Many features of mods ask for the ServerLevel only to get a structure template, the seed or the dimension from it
  * (level.getLevel().getStructureManager()): the trees of Oh The Trees You'll Grow, for one. Those may have it. Anything
  * else (making a mob, reading or changing chunks of the real world) may not. What a caller does with it is read from its
- * class file, once per method: every getLevel() in it must be followed directly by one of the calls below.
+ * class file, once per method: every getLevel() in it must be followed directly by one of the calls below. Classes that pass it
+ * on, but are known to do no more than that with it, are named here.
  */
 final class LevelUse {
     private static final StackWalker WALKER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
@@ -28,6 +29,14 @@ final class LevelUse {
     private static final Set<String> STEPS = Set.of("getServer", "getChunkSource");
     /** Of MinecraftServer and of ServerChunkCache. */
     private static final Set<String> THEN = Set.of("registryAccess", "getStructureManager", "getResourceManager", "getGenerator", "randomState");
+
+    /**
+     * Dynamic Trees passes the level on next to the region, and asks it for its dimension and for biomes only (old and new
+     * package names).
+     */
+    private static final Set<String> TRUSTED = Set.of(
+            "com.ferreusveritas.dynamictrees.util.LevelContext", "com.ferreusveritas.dynamictrees.worldgen.CaveRootedTreeFeature",
+            "com.dtteam.dynamictrees.api.worldgen.LevelContext", "com.dtteam.dynamictrees.worldgen.feature.CaveRootedTreeFeature");
 
     private static final Map<String, Boolean> KNOWN = new ConcurrentHashMap<>();
 
@@ -42,6 +51,9 @@ final class LevelUse {
     }
 
     private static boolean look(Class<?> c, String name, String desc) {
+        if (TRUSTED.contains(c.getName())) {
+            return true;
+        }
         try (InputStream in = c.getClassLoader().getResourceAsStream(c.getName().replace('.', '/') + ".class")) {
             if (in == null) {
                 return false;
